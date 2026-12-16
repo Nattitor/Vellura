@@ -1,6 +1,7 @@
 import { decryptSecret, encryptSecret, isEncryptedEnvelope } from "./crypto";
 import { AI_PROVIDERS } from "./ai-models";
 import { readCustomAPIConfig } from "./custom-api-config";
+import { readVertexConfig } from "./vertex-config";
 
 /**
  * Parses whatever is currently stored in `profiles.byok_key` into a
@@ -31,7 +32,11 @@ export function parseStoredUserKeys(rawStored: string | null | undefined, strict
     const parsed: unknown = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid key map");
     const valid = (provider: string, key: unknown): key is string => Object.hasOwn(AI_PROVIDERS, provider) && typeof key === "string" && key.trim() !== "" &&
-      (provider === "custom" ? readCustomAPIConfig(key) !== null : key.length <= 4096 && !/[\x00-\x1f\x7f]/.test(key));
+      (provider === "custom"
+        ? readCustomAPIConfig(key) !== null
+        : provider === "vertex"
+          ? readVertexConfig(key) !== null
+          : key.length <= 4096 && !/[\x00-\x1f\x7f]/.test(key));
     const entries = Object.entries(parsed);
     if (strict && entries.some(([provider, key]) => !valid(provider, key) && !(Object.hasOwn(AI_PROVIDERS, provider) && typeof key === "string" && !key.trim()))) throw new Error("Invalid stored key entry");
     return Object.fromEntries(entries.filter(([provider, key]) => valid(provider, key))) as Record<string, string>;

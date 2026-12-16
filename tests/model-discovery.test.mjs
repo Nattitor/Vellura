@@ -96,9 +96,50 @@ test("synchronous loader errors are retryable; users/credentials are isolated; c
   assert.equal((await cache.get("second", async () => [model("isolated")], [])).models[0].id, "isolated");
 });
 
-test("standard cascade is bounded, platform-only and preference-aware", () => {
-  const result = selectStandardModels([model("paid", "groq", { isFree: true, platformAvailable: false }), model("fast", "groq", { recommendedFor: "speed" }), model("reason", "groq", { recommendedFor: "reasoning" }), model("google"), model("router:free", "openrouter"), model("own", "custom")], "reasoning");
-  assert.deepEqual(result.map((m) => m.id), ["reason", "fast", "google", "router:free"]);
+test("standard cascade is bounded, platform-only, Google-first and preference-aware", () => {
+  const result = selectStandardModels([
+    model("paid", "groq", { isFree: true, platformAvailable: false }),
+    model("fast", "groq", { recommendedFor: "speed" }),
+    model("reason", "groq", { recommendedFor: "reasoning" }),
+    model("google"),
+    model("router:free", "openrouter"),
+    model("own", "custom"),
+  ], "reasoning");
+  assert.deepEqual(result.map((m) => m.id), ["google", "reason", "fast", "router:free"]);
+});
+
+test("dynamic Google and Groq discovery admits new free-tier text models without seed edits", () => {
+  const googleLive = normalizeProviderModels("google", {
+    models: [
+      google("gemini-4-hydrogen"),
+      google("gemini-4.5-flash"),
+      google("gemini-4-neon"),
+      google("gemini-3.5-pro"),
+      google("gemini-2.0-flash"),
+      google("gemma-4-27b-it"),
+    ],
+  }, []);
+  const byGoogleId = Object.fromEntries(googleLive.map((m) => [m.id, m]));
+  assert.equal(byGoogleId["gemini-4-hydrogen"].platformAvailable, true);
+  assert.equal(byGoogleId["gemini-4.5-flash"].platformAvailable, true);
+  assert.equal(byGoogleId["gemma-4-27b-it"].platformAvailable, true);
+  assert.equal(byGoogleId["gemini-4-neon"].platformAvailable, false);
+  assert.equal(byGoogleId["gemini-3.5-pro"].platformAvailable, false);
+  assert.equal(byGoogleId["gemini-2.0-flash"], undefined);
+
+  const groqLive = normalizeProviderModels("groq", {
+    data: [
+      { id: "llama-3.3-70b-versatile" },
+      { id: "qwen/qwen4-32b" },
+      { id: "compound-beta" },
+      { id: "whisper-large-v3" },
+    ],
+  }, []);
+  const byGroqId = Object.fromEntries(groqLive.map((m) => [m.id, m]));
+  assert.equal(byGroqId["llama-3.3-70b-versatile"].platformAvailable, true);
+  assert.equal(byGroqId["qwen/qwen4-32b"].platformAvailable, true);
+  assert.equal(byGroqId["compound-beta"].platformAvailable, false);
+  assert.equal(byGroqId["whisper-large-v3"], undefined);
 });
 
 test("custom configuration canonicalizes and bounds URLs, models and secrets", () => {
@@ -113,14 +154,29 @@ test("custom configuration canonicalizes and bounds URLs, models and secrets", (
   assert.ok(!JSON.stringify(publicCustomAPIConfig(config)).includes(config.apiKey));
 });
 
-test("standard selection prefers Default Speed/Thorough badge and newer versions per provider", () => {
-  const result = selectStandardModels([
-    model("gemini-2.5-flash", "google", { recommendedFor: "speed", badge: "Free Tier" }),
-    model("gemini-3.7-flash", "google", { recommendedFor: "speed", badge: "Default Speed" }),
-    model("llama-3.1-8b-instant", "groq", { recommendedFor: "speed", badge: "Default Speed" }),
-  ], "speed");
-  const googleIds = result.filter((m) => m.provider === "google").map((m) => m.id);
-  assert.equal(googleIds[0], "gemini-3.7-flash");
+test("standard selection prefers stable Google Flash, openrouter/free, and respects health cooldown", async () => {
+  const { ModelHealthTracker } = await import("../utils/model-discovery.ts");
+  const health = new ModelHealthTracker(() => 1000);
+  const catalog = [
+    model("gemini-3.5-flash-preview", "google", { recommendedFor: "speed", badge: "Free Tier" }),
+    model("gemini-4-hydrogen", "google", { recommendedFor: "speed", badge: "Default Speed" }),
+    model("z-ai/glm-5.2:free", "openrouter", { recommendedFor: "speed", badge: "Free Tier" }),
+    model("openrouter/free", "openrouter", { recommendedFor: "speed", badge: "Free Tier" }),
+  ];
+  const initial = selectStandardModels(catalog, "speed", { health });
+  assert.equal(initial[0].id, "gemini-4-hydrogen");
+  assert.equal(initial.filter((m) => m.provider === "openrouter")[0].id, "openrouter/free");
+
+  health.recordFailure("google", "gemini-4-hydrogen", 404);
+  const degraded = selectStandardModels(catalog, "speed", { health });
+  assert.equal(degraded[0].id, "gemini-3.5-flash-preview");
+  assert.equal(degraded.at(-1).id, "gemini-4-hydrogen");
+
+  const overridden = selectStandardModels(catalog, "speed", {
+    health: new ModelHealthTracker(() => 1000),
+    envOverrides: "openrouter:openrouter/free,google:gemini-4-hydrogen",
+  });
+  assert.equal(overridden[0].id, "openrouter/free");
 });
 
 test("getModelDisplayInfo avoids substring collisions and preserves Fallback tag", async () => {
@@ -129,4 +185,5 @@ test("getModelDisplayInfo avoids substring collisions and preserves Fallback tag
   assert.notEqual(getModelDisplayInfo("upstage/solar-10.7b").label, "Gemini 3.7 Flash");
   assert.notEqual(getModelDisplayInfo("qwen/qwen3-next-80b").label, "Qwen 3 32B");
   assert.equal(getModelDisplayInfo("gemini-3.7-flash (Fallback)").label, "Gemini 3.7 Flash (Fallback)");
+  assert.equal(getModelDisplayInfo("gemini-4-hydrogen").label, "Gemini 4 Flash");
 });

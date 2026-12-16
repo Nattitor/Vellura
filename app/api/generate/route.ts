@@ -4,11 +4,14 @@ import { streamText, type LanguageModel } from "ai";
 import { NextResponse } from "next/server";
 import { getEffectiveDailyLimit } from "@/utils/limits";
 import { resolveAIModel } from "@/utils/ai-providers";
-import { getModelCatalog } from "@/utils/model-catalog";
+import { getModelCatalog, invalidateProviderCatalog } from "@/utils/model-catalog";
 import { selectStandardModels } from "@/utils/model-discovery";
+import { getPlatformProviderOrder, modelHealth, supportsTemperature } from "@/utils/model-health";
 import type { AIProviderId } from "@/utils/ai-models";
 import { extractCompanyAndRole } from "@/utils/extract-company";
 import { parseStoredUserKeys } from "@/utils/byok";
+import { readCustomAPIConfig } from "@/utils/custom-api-config";
+import { readVertexConfig } from "@/utils/vertex-config";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { parseGenerationRequest, InvalidGenerationRequestError } from "@/utils/generation-request";
 import { openGenerationStream, generationTextStream, GenerationUnavailableError, getProviderErrorStatus } from "@/utils/generation-stream";
@@ -21,7 +24,7 @@ export async function POST(req: Request) {
 
     // 1. Verify Authentication
     const { data: { user }, error: userError } = await supabase.auth.getUser();
-    
+
     if (userError || !user) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
@@ -68,8 +71,14 @@ export async function POST(req: Request) {
 
     const currentLimit = getEffectiveDailyLimit(profile);
     const isExpert = modelPreference === "expert";
+    const hasOwnProviderKey = (provider: AIProviderId | undefined) => {
+      if (!provider) return false;
+      if (provider === "custom") return readCustomAPIConfig(userKeys.custom) !== null;
+      if (provider === "vertex") return readVertexConfig(userKeys.vertex) !== null;
+      return !!userKeys[provider]?.trim();
+    };
     // isUsingOwnKey is true strictly in Expert Mode when the user provided their own key for that provider
-    const isUsingOwnKey = isExpert && !!expertProviderId && !!(userKeys && userKeys[expertProviderId]?.trim());
+    const isUsingOwnKey = isExpert && hasOwnProviderKey(expertProviderId);
 
     // Daily limit check applies if the user is NOT using their own API key for this provider
     if (!isUsingOwnKey && currentLimit <= 0) {
@@ -151,11 +160,11 @@ ${jobDescription}${currentDraft ? `\n\n-----------------\nCURRENT DRAFT (manuscr
                 const newInit = { ...init };
                 delete newInit.signal;
                 return fetch(url, newInit);
-              }
+              },
             },
           }
         );
-        
+
         const companyAndRole = extractCompanyAndRole(jobDescription, text);
         const cleanText = text.replace(/<!--[\s\S]*?-->/g, "").trim();
         const finalModelUsed = wasFallback ? `${usedModelName} (Fallback)` : usedModelName;
@@ -180,41 +189,60 @@ ${jobDescription}${currentDraft ? `\n\n-----------------\nCURRENT DRAFT (manuscr
 
     // 6. The same SERVER catalog powers the drawer and authorizes generation.
     // Successful discovery replaces retired IDs instead of merging them back in.
+    const platformOrder = getPlatformProviderOrder();
     const catalog = await getModelCatalog({
       userId: user.id,
       userKeys: effectiveUserKeys,
-      onlyProviders: isExpert && expertProviderId ? [expertProviderId] : ["groq", "google", "openrouter"],
+      onlyProviders: isExpert && expertProviderId ? [expertProviderId] : platformOrder,
     });
     const definitions = isExpert
       ? [{ id: expertModelId, provider: expertProviderId }]
-      : selectStandardModels(catalog.models.filter((model) =>
-          model.provider === "groq" ? hasGroqKey : model.provider === "google" ? hasGoogleKey : model.provider === "openrouter" && hasOpenRouterKey
-        ), modelPreference === "reasoning" ? "reasoning" : "speed");
+      : selectStandardModels(
+          catalog.models.filter((model) =>
+            model.provider === "google"
+              ? hasGoogleKey
+              : model.provider === "groq"
+                ? hasGroqKey
+                : model.provider === "openrouter" && hasOpenRouterKey
+          ),
+          modelPreference === "reasoning" ? "reasoning" : "speed",
+          { providerOrder: platformOrder, health: modelHealth }
+        );
     const candidateConfigs: Array<{ model: LanguageModel; modelName: string; provider: AIProviderId; isFallback: boolean }> = definitions.map((definition, index) => ({
       ...resolveAIModel({ providerId: definition.provider, modelId: definition.id, models: catalog.models, userKeys: effectiveUserKeys }),
       isFallback: index > 0,
     }));
 
     // 7. Establish one reader and carry cancellation through the provider stream.
+    const connectTimeoutMs = modelPreference === "speed" ? 7000 : 15000;
     const { stream, candidate } = await openGenerationStream({
       candidates: candidateConfigs,
       signal: req.signal,
+      connectTimeoutMs,
       openStream: (candidate, abortSignal) => generationTextStream(streamText({
         model: candidate.model,
         system: systemPrompt,
         prompt: userPrompt,
-        temperature,
+        ...(supportsTemperature(candidate.provider, candidate.modelName) ? { temperature } : {}),
         maxRetries: 0,
         abortSignal,
         // SDK errors can contain the CV/request body: log safe metadata below.
         onError: () => undefined,
       }).fullStream),
-      onFinish: (text, candidate) => handleFinish(text, candidate.modelName, candidate.isFallback),
+      onFinish: async (text, candidate) => {
+        modelHealth.recordSuccess(candidate.provider, candidate.modelName);
+        await handleFinish(text, candidate.modelName, candidate.isFallback);
+      },
       onCandidateError: (candidate, error) => {
+        const status = getProviderErrorStatus(error);
+        modelHealth.recordFailure(candidate.provider, candidate.modelName, status);
+        if (status === 404 || status === 410) {
+          invalidateProviderCatalog(candidate.provider, isUsingOwnKey ? user.id : "platform");
+        }
         console.warn("AI candidate unavailable", {
           provider: candidate.provider,
           model: candidate.modelName,
-          status: getProviderErrorStatus(error),
+          status,
         });
       },
     });

@@ -1,4 +1,15 @@
-export type AIProviderId = "google" | "openai" | "anthropic" | "deepseek" | "openrouter" | "groq" | "custom";
+export type AIProviderId =
+  | "google"
+  | "vertex"
+  | "openai"
+  | "anthropic"
+  | "openrouter"
+  | "groq"
+  | "deepseek"
+  | "nvidia"
+  | "mistral"
+  | "xai"
+  | "custom";
 
 export interface AIModelDefinition {
   id: string;
@@ -21,71 +32,159 @@ export interface AIProviderDefinition {
   helpUrl: string;
 }
 
+export interface CustomAPIPreset {
+  id: string;
+  name: string;
+  baseURL: string;
+  placeholderModel?: string;
+}
+
+export const CUSTOM_API_PRESETS: readonly CustomAPIPreset[] = [
+  {
+    id: "cerebras",
+    name: "Cerebras",
+    baseURL: "https://api.cerebras.ai/v1",
+    placeholderModel: "llama-3.3-70b",
+  },
+  {
+    id: "together",
+    name: "Together AI",
+    baseURL: "https://api.together.xyz/v1",
+    placeholderModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+  },
+  {
+    id: "fireworks",
+    name: "Fireworks AI",
+    baseURL: "https://api.fireworks.ai/inference/v1",
+    placeholderModel: "accounts/fireworks/models/llama-v3p3-70b-instruct",
+  },
+  {
+    id: "perplexity",
+    name: "Perplexity",
+    baseURL: "https://api.perplexity.ai",
+    placeholderModel: "sonar-pro",
+  },
+  {
+    id: "huggingface",
+    name: "Hugging Face",
+    baseURL: "https://router.huggingface.co/v1",
+  },
+  {
+    id: "sambanova",
+    name: "SambaNova",
+    baseURL: "https://api.sambanova.ai/v1",
+  },
+] as const;
+
 export const AI_PROVIDERS: Record<AIProviderId, AIProviderDefinition> = {
   google: {
     id: "google",
-    name: "Google Gemini",
-    description: "Gemini 3.x and Gemma 4 models by Google DeepMind.",
+    name: "Google AI Studio",
+    description: "Gemini and Gemma models via Google AI Studio.",
     iconColor: "text-foreground",
     placeholder: "AIzaSy...",
-    helpUrl: "https://aistudio.google.com/app/apikey"
+    helpUrl: "https://aistudio.google.com/app/apikey",
+  },
+  vertex: {
+    id: "vertex",
+    name: "Google Vertex AI",
+    description: "Enterprise Gemini on Google Cloud (Express API Key or Service Account).",
+    iconColor: "text-foreground",
+    placeholder: "AQ.Ab8RN...",
+    helpUrl: "https://console.cloud.google.com/vertex-ai",
   },
   openai: {
     id: "openai",
     name: "OpenAI",
-    description: "GPT-5.6 family by OpenAI.",
+    description: "GPT and o-series models by OpenAI.",
     iconColor: "text-foreground",
     placeholder: "sk-proj-...",
-    helpUrl: "https://platform.openai.com/api-keys"
+    helpUrl: "https://platform.openai.com/api-keys",
   },
   anthropic: {
     id: "anthropic",
     name: "Anthropic Claude",
-    description: "Claude 5 family by Anthropic.",
+    description: "Claude models by Anthropic.",
     iconColor: "text-foreground",
     placeholder: "sk-ant-...",
-    helpUrl: "https://console.anthropic.com/settings/keys"
-  },
-  deepseek: {
-    id: "deepseek",
-    name: "DeepSeek",
-    description: "DeepSeek V4 and V3.2 models.",
-    iconColor: "text-foreground",
-    placeholder: "sk-...",
-    helpUrl: "https://platform.deepseek.com/api_keys"
+    helpUrl: "https://console.anthropic.com/settings/keys",
   },
   openrouter: {
     id: "openrouter",
     name: "OpenRouter",
-    description: "Unified access to 400+ hosted models.",
+    description: "Unified access to 400+ hosted models with automatic free routing.",
     iconColor: "text-foreground",
     placeholder: "sk-or-v1-...",
-    helpUrl: "https://openrouter.ai/keys"
+    helpUrl: "https://openrouter.ai/keys",
   },
   groq: {
     id: "groq",
     name: "Groq",
-    description: "Low-latency inference with a free tier.",
+    description: "Low-latency inference with an independent free tier.",
     iconColor: "text-foreground",
     placeholder: "gsk_...",
-    helpUrl: "https://console.groq.com/keys"
+    helpUrl: "https://console.groq.com/keys",
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    description: "DeepSeek Chat and Reasoner models.",
+    iconColor: "text-foreground",
+    placeholder: "sk-...",
+    helpUrl: "https://platform.deepseek.com/api_keys",
+  },
+  nvidia: {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    description: "Hosted open and frontier models on NVIDIA NIM.",
+    iconColor: "text-foreground",
+    placeholder: "nvapi-...",
+    helpUrl: "https://build.nvidia.com/explore/discover",
+  },
+  mistral: {
+    id: "mistral",
+    name: "Mistral AI",
+    description: "Mistral Large, Medium, and Small models with strong multilingual prose.",
+    iconColor: "text-foreground",
+    placeholder: "...",
+    helpUrl: "https://console.mistral.ai/api-keys/",
+  },
+  xai: {
+    id: "xai",
+    name: "xAI Grok",
+    description: "Grok models by xAI.",
+    iconColor: "text-foreground",
+    placeholder: "xai-...",
+    helpUrl: "https://console.x.ai/",
   },
   custom: {
     id: "custom",
     name: "Custom API",
-    description: "Your own OpenAI-compatible Chat Completions HTTPS endpoint.",
+    description: "Any other OpenAI-compatible HTTPS endpoint (Cerebras, Together, AMD/vLLM, etc.).",
     iconColor: "text-foreground",
     placeholder: "API key",
-    helpUrl: ""
-  }
+    helpUrl: "",
+  },
 };
 
 export const MODEL_DESCRIPTIONS: Record<string, Record<string, string>> = {
-  "gemini-3.7-flash": {
-    English: "Extreme speed and high professional fidelity.",
-    Spanish: "Velocidad extrema y alta fidelidad profesional.",
-    French: "Vitesse extrême et haute fidélité professionnelle.",
-    Portuguese: "Velocidade extrema e alta fidelidade profissional.",
+  "gemini-4-hydrogen": {
+    English: "Fast, reliable Google Gemini model with natural multilingual writing.",
+    Spanish: "Modelo Gemini rápido y estable con redacción multilingüe natural.",
+    French: "Modèle Gemini rapide et fiable avec rédaction multilingue naturelle.",
+    Portuguese: "Modelo Gemini rápido e confiável com redação multilíngue natural.",
+  },
+  "gemini-4-neon": {
+    English: "High-capability Gemini Pro model for deep analysis and nuanced prose.",
+    Spanish: "Modelo Gemini Pro de alta capacidad para análisis profundo y prosa cuidada.",
+    French: "Modèle Gemini Pro avancé pour une analyse approfondie et une prose soignée.",
+    Portuguese: "Modelo Gemini Pro de alta capacidade para análise profunda e prosa refinada.",
+  },
+  "gemini-3.5-flash-lite": {
+    English: "Maximum lightness and lowest latency from Google.",
+    Spanish: "Máxima ligereza y baja latencia de Google.",
+    French: "Légèreté maximale et latence minimale par Google.",
+    Portuguese: "Máxima leveza e menor latência do Google.",
   },
   "gemma-4-31b-it": {
     English: "Deep reasoning with native chain-of-thought.",
@@ -94,220 +193,133 @@ export const MODEL_DESCRIPTIONS: Record<string, Record<string, string>> = {
     Portuguese: "Raciocínio profundo com cadeia de pensamento nativa.",
   },
   "gemini-3.1-pro-preview": {
-    English: "Google's most capable Pro model for complex analysis.",
-    Spanish: "El modelo Pro más potente de Google para análisis complejos.",
-    French: "Le modèle Pro le plus puissant de Google pour les analyses complexes.",
-    Portuguese: "O modelo Pro mais poderoso do Google para análises complexas.",
+    English: "Google's Pro model for complex executive analysis.",
+    Spanish: "Modelo Pro de Google para análisis ejecutivos complejos.",
+    French: "Modèle Pro de Google pour les analyses complexes.",
+    Portuguese: "Modelo Pro do Google para análises complexas.",
   },
-  "gemini-3.6-flash": {
-    English: "Balanced and agile document generation.",
-    Spanish: "Generación balanceada y ágil de documentos.",
-    French: "Génération équilibrée et agile de documents.",
-    Portuguese: "Geração equilibrada e ágil de documentos.",
-  },
-  "gemini-3.5-flash-lite": {
-    English: "Maximum lightness and lowest latency.",
-    Spanish: "Máxima ligereza y baja latencia.",
-    French: "Légèreté maximale et latence minimale.",
-    Portuguese: "Máxima leveza e menor latência.",
-  },
-  "claude-sonnet-5": {
+  "claude-sonnet-4-5": {
     English: "Leader in persuasive writing and polished executive style.",
     Spanish: "Líder en redacción persuasiva y estilo profesional pulido.",
     French: "Leader en rédaction persuasive et style professionnel soigné.",
     Portuguese: "Líder em redação persuasiva e estilo profissional polido.",
   },
-  "claude-opus-5": {
+  "claude-opus-4-1": {
     English: "Peak analytical intelligence and executive depth.",
     Spanish: "Máxima inteligencia analítica y profundidad ejecutiva.",
     French: "Intelligence analytique maximale et profondeur exécutive.",
     Portuguese: "Máxima inteligência analítica e profundidade executiva.",
   },
-  "claude-fable-5": {
-    English: "Engaging narrative and writing with high emotional impact.",
-    Spanish: "Narrativa atractiva y redacción con fuerte impacto emocional.",
-    French: "Narration captivante et rédaction à fort impact émotionnel.",
-    Portuguese: "Narrativa envolvente e redação com forte impacto emocional.",
+  "gpt-4o": {
+    English: "Balanced flagship OpenAI model for generation and accuracy.",
+    Spanish: "Modelo equilibrado de OpenAI para generación y precisión.",
+    French: "Modèle équilibré d'OpenAI pour la génération et la précision.",
+    Portuguese: "Modelo equilibrado da OpenAI para geração e precisão.",
   },
-  "gpt-5.6-sol": {
-    English: "OpenAI's flagship model for generation and accuracy.",
-    Spanish: "El buque insignia de OpenAI para generación y precisión.",
-    French: "Le fleuron d'OpenAI pour la génération et la précision.",
-    Portuguese: "O carro-chefe da OpenAI para geração e precisão.",
+  "gpt-4o-mini": {
+    English: "Agile speed and efficiency for quick letter drafts.",
+    Spanish: "Velocidad ágil y eficiencia en borradores rápidos.",
+    French: "Vitesse agile et efficacité pour les brouillons rapides.",
+    Portuguese: "Velocidade ágil e eficiência para rascunhos rápidos.",
   },
-  "gpt-5.6-luna-pro": {
-    English: "Advanced step-by-step reasoning capabilities.",
-    Spanish: "Capacidad de razonamiento paso a paso avanzado.",
-    French: "Capacités de raisonnement étape par étape avancées.",
-    Portuguese: "Capacidades avançadas de raciocínio passo a passo.",
+  "deepseek-chat": {
+    English: "Fast, capable general-purpose writing model by DeepSeek.",
+    Spanish: "Modelo rápido y versátil de DeepSeek para redacción general.",
+    French: "Modèle rapide et polyvalent de DeepSeek.",
+    Portuguese: "Modelo rápido e versátil da DeepSeek.",
   },
-  "gpt-5.6-terra": {
-    English: "Agile speed and efficiency for pitch drafts.",
-    Spanish: "Velocidad ágil y eficiencia en redacción de solicitudes.",
-    French: "Vitesse agile et efficacité pour les candidatures.",
-    Portuguese: "Velocidade ágil e eficiência na redação de candidaturas.",
-  },
-  "gpt-5.6-luna": {
-    English: "Excellent balance between speed and depth.",
-    Spanish: "Excelente balance entre rapidez y profundidad.",
-    French: "Excellent équilibre entre rapidité et profondeur.",
-    Portuguese: "Excelente equilíbrio entre rapidez e profundidade.",
-  },
-  "deepseek-v4-pro": {
-    English: "Frontier reasoning and next-generation architecture.",
-    Spanish: "Razonamiento de vanguardia y arquitectura de última generación.",
-    French: "Raisonnement de pointe et architecture de nouvelle génération.",
-    Portuguese: "Raciocínio de ponta e arquitetura de última geração.",
-  },
-  "deepseek-v4-flash": {
-    English: "Pure speed and instantaneous responses.",
-    Spanish: "Velocidad pura y respuesta instantánea.",
-    French: "Vitesse pure et réponse instantanée.",
-    Portuguese: "Velocidade pura e resposta instantânea.",
-  },
-  "deepseek-v3.2": {
-    English: "Proven, battle-tested high-performance model.",
-    Spanish: "Modelo probado de alto rendimiento.",
-    French: "Modèle éprouvé à haute performance.",
-    Portuguese: "Modelo comprovado de alto desempenho.",
-  },
-  "google/gemma-4-31b-it:free": {
-    English: "Free access via OpenRouter with integrated reasoning.",
-    Spanish: "Acceso gratuito mediante OpenRouter con razonamiento integrado.",
-    French: "Accès gratuit via OpenRouter avec raisonnement intégré.",
-    Portuguese: "Acesso gratuito via OpenRouter com raciocínio integrado.",
-  },
-  "google/gemma-4-26b-a4b-it:free": {
-    English: "Optimized Gemma 4 model with 26B parameters for fast reasoning.",
-    Spanish: "Modelo optimizado Gemma 4 con 26B parámetros para razonamiento ágil.",
-    French: "Modèle optimisé Gemma 4 avec 26B paramètres pour un raisonnement agile.",
-    Portuguese: "Modelo otimizado Gemma 4 com 26B parâmetros para raciocínio ágil.",
+  "deepseek-reasoner": {
+    English: "Deep step-by-step reasoning model by DeepSeek.",
+    Spanish: "Modelo de razonamiento profundo paso a paso de DeepSeek.",
+    French: "Modèle de raisonnement approfondi étape par étape de DeepSeek.",
+    Portuguese: "Modelo de raciocínio profundo passo a passo da DeepSeek.",
   },
   "openrouter/free": {
-    English: "Auto-routes to the best available free frontier models.",
-    Spanish: "Enruta automáticamente a los mejores modelos gratuitos disponibles.",
-    French: "Achemine automatiquement vers les meilleurs modèles gratuits.",
-    Portuguese: "Roteia automaticamente para os melhores modelos gratuitos.",
+    English: "Auto-routes to the best available free models in real time.",
+    Spanish: "Enruta automáticamente a los mejores modelos gratuitos disponibles en tiempo real.",
+    French: "Achemine automatiquement vers les meilleurs modèles gratuits en temps réel.",
+    Portuguese: "Roteia automaticamente para os melhores modelos gratuitos em tempo real.",
   },
-  "glm-5.3-flash": {
-    English: "Ultra-fast response with high efficiency for document transcription.",
-    Spanish: "Respuesta ultra-rápida y alta eficiencia en transcripción de documentos.",
-    French: "Réponse ultra-rapide et haute efficacité pour la transcription.",
-    Portuguese: "Resposta ultrarrápida e alta eficiência para transcrição de documentos.",
-  },
-  "z-ai/glm-5.2:free": {
-    English: "Fast and efficient model from Z.ai, ideal for document generation.",
-    Spanish: "Modelo rápido y eficiente de Z.ai, ideal para generación de documentos.",
-    French: "Modèle rapide et efficace de Z.ai, idéal pour la génération de documents.",
-    Portuguese: "Modelo rápido e eficiente da Z.ai, ideal para geração de documentos.",
-  },
-  "inclusionai/ling-3.0-flash-fin:free": {
-    English: "Inclusion AI's model optimized for speed and efficiency.",
-    Spanish: "Modelo de Inclusion AI optimizado para velocidad y eficiencia.",
-    French: "Modèle d'Inclusion AI optimisé pour la vitesse et l'efficacité.",
-    Portuguese: "Modelo da Inclusion AI otimizado para velocidade e eficiência.",
-  },
-  "thinkingmachines/inkling:free": {
-    English: "Thinking Machines' model with balanced reasoning.",
-    Spanish: "Modelo de Thinking Machines con razonamiento balanceado.",
-    French: "Modèle de Thinking Machines avec raisonnement équilibré.",
-    Portuguese: "Modelo da Thinking Machines com raciocínio balanceado.",
-  },
-  "thinkingmachines/inkling-small:free": {
-    English: "Lighter version of Inkling, faster and lower cost.",
-    Spanish: "Versión ligera de Inkling, más rápida y de menor costo.",
-    French: "Version légère d'Inkling, plus rapide et moins coûteuse.",
-    Portuguese: "Versão leve do Inkling, mais rápida e de menor custo.",
-  },
-  "poolside/laguna-s-2.1:free": {
-    English: "Poolside's medium-sized model with a good speed/quality balance.",
-    Spanish: "Modelo de Poolside de tamaño medio con buen balance velocidad/calidad.",
-    French: "Modèle de Poolside de taille moyenne avec un bon équilibre vitesse/qualité.",
-    Portuguese: "Modelo da Poolside de tamanho médio com bom equilíbrio velocidade/qualidade.",
-  },
-  "poolside/laguna-xs-2.1:free": {
-    English: "Extra small version of Laguna, maximum speed.",
-    Spanish: "Versión extra pequeña de Laguna, máxima velocidad.",
-    French: "Version extra-petite de Laguna, vitesse maximale.",
-    Portuguese: "Versão extra pequena do Laguna, velocidade máxima.",
-  },
-  "nvidia/nemotron-3.5-lightning:free": {
-    English: "NVIDIA's lightning model, ultra-fast for immediate responses.",
-    Spanish: "Modelo lightning de NVIDIA, ultrarrápido para respuestas inmediatas.",
-    French: "Modèle lightning de NVIDIA, ultra-rapide pour des réponses immédiates.",
-    Portuguese: "Modelo lightning da NVIDIA, ultrarrápido para respostas imediatas.",
-  },
-  "nvidia/nemotron-3-ultra-550b-a55b:free": {
-    English: "NVIDIA's massive model with deep reasoning and high quality.",
-    Spanish: "Modelo masivo de NVIDIA con razonamiento profundo y alta calidad.",
-    French: "Modèle massif de NVIDIA avec raisonnement profond et haute qualité.",
-    Portuguese: "Modelo massivo da NVIDIA com raciocínio profundo e alta qualidade.",
-  },
-  "nvidia/nemotron-3-super-120b-a12b:free": {
-    English: "NVIDIA's large model with excellent reasoning for complex analysis.",
-    Spanish: "Modelo grande de NVIDIA con excelente razonamiento para análisis complejos.",
-    French: "Grand modèle de NVIDIA avec excellent raisonnement pour analyses complexes.",
-    Portuguese: "Modelo grande da NVIDIA com excelente raciocínio para análises complexas.",
-  },
-  // Groq direct (OpenAI-compatible endpoint, free tier without credit card).
-  // NOTE: verify IDs against GET https://api.groq.com/openai/v1/models —
-  // Groq retires model versions periodically (verified 2026-09-03).
-  "qwen/qwen3.8-27b": {
-    English: "Alibaba's 27B Qwen3.8 on Groq LPUs, fast persuasive writing.",
-    Spanish: "Qwen3.8 27B de Alibaba en LPUs de Groq, redacción persuasiva rápida.",
-    French: "Qwen3.8 27B d'Alibaba sur LPU Groq, rédaction persuasive rapide.",
-    Portuguese: "Qwen3.8 27B da Alibaba em LPUs da Groq, redação persuasiva rápida.",
+  "llama-3.3-70b-versatile": {
+    English: "Fast, strong multilingual instruct model on Groq LPUs.",
+    Spanish: "Modelo instructivo rápido y sólido en español y varios idiomas en Groq.",
+    French: "Modèle rapide et performant en plusieurs langues sur Groq.",
+    Portuguese: "Modelo rápido e sólido em vários idiomas na Groq.",
   },
   "openai/gpt-oss-120b": {
-    English: "OpenAI's 120B reasoning model on Groq LPUs, deep chain-of-thought.",
-    Spanish: "Modelo de razonamiento 120B de OpenAI en LPUs de Groq, cadena de pensamiento profunda.",
-    French: "Modèle de raisonnement 120B d'OpenAI sur LPU Groq, chaîne de pensée profonde.",
-    Portuguese: "Modelo de raciocínio 120B da OpenAI em LPUs da Groq, cadeia de pensamento profunda.",
+    English: "Open-weight 120B reasoning model on Groq LPUs.",
+    Spanish: "Modelo de razonamiento 120B en LPUs de Groq.",
+    French: "Modèle de raisonnement 120B sur LPU Groq.",
+    Portuguese: "Modelo de raciocínio 120B em LPUs da Groq.",
   },
 };
 
 export const PROVIDER_DESCRIPTIONS: Record<AIProviderId, Record<string, string>> = {
   google: {
-    English: "Google AI models.",
-    Spanish: "Modelos de IA de Google.",
-    French: "Modèles d’IA de Google.",
-    Portuguese: "Modelos de IA do Google.",
+    English: "Google AI Studio (Gemini & Gemma) with API key.",
+    Spanish: "Google AI Studio (Gemini y Gemma) con clave API.",
+    French: "Google AI Studio (Gemini et Gemma) avec clé API.",
+    Portuguese: "Google AI Studio (Gemini e Gemma) com chave de API.",
+  },
+  vertex: {
+    English: "Google Cloud Vertex AI via Express API Key or Service Account JSON.",
+    Spanish: "Google Cloud Vertex AI mediante clave Express o JSON de cuenta de servicio.",
+    French: "Google Cloud Vertex AI via clé Express ou compte de service JSON.",
+    Portuguese: "Google Cloud Vertex AI via chave Express ou JSON de conta de serviço.",
   },
   openai: {
-    English: "OpenAI models.",
-    Spanish: "Modelos de OpenAI.",
-    French: "Modèles d’OpenAI.",
-    Portuguese: "Modelos da OpenAI.",
+    English: "OpenAI models discovered live from your account.",
+    Spanish: "Modelos de OpenAI descubiertos automáticamente desde tu cuenta.",
+    French: "Modèles OpenAI détectés automatiquement depuis votre compte.",
+    Portuguese: "Modelos da OpenAI descobertos automaticamente da sua conta.",
   },
   anthropic: {
-    English: "Anthropic Claude models.",
-    Spanish: "Modelos Claude de Anthropic.",
-    French: "Modèles Claude d’Anthropic.",
-    Portuguese: "Modelos Claude da Anthropic.",
-  },
-  deepseek: {
-    English: "DeepSeek models.",
-    Spanish: "Modelos de DeepSeek.",
-    French: "Modèles de DeepSeek.",
-    Portuguese: "Modelos da DeepSeek.",
+    English: "Anthropic Claude models discovered live from your account.",
+    Spanish: "Modelos Claude de Anthropic descubiertos automáticamente.",
+    French: "Modèles Claude d'Anthropic détectés automatiquement.",
+    Portuguese: "Modelos Claude da Anthropic descobertos automaticamente.",
   },
   openrouter: {
-    English: "Unified access to models from multiple providers.",
-    Spanish: "Acceso unificado a modelos de distintos proveedores.",
-    French: "Accès unifié à des modèles de plusieurs fournisseurs.",
-    Portuguese: "Acesso unificado a modelos de vários provedores.",
+    English: "Unified access to 400+ models from multiple providers.",
+    Spanish: "Acceso unificado a más de 400 modelos de distintos proveedores.",
+    French: "Accès unifié à plus de 400 modèles de plusieurs fournisseurs.",
+    Portuguese: "Acesso unificado a mais de 400 modelos de vários provedores.",
   },
   groq: {
-    English: "Fast inference with Groq models.",
-    Spanish: "Inferencia rápida con modelos de Groq.",
-    French: "Inférence rapide avec les modèles Groq.",
-    Portuguese: "Inferência rápida com modelos da Groq.",
+    English: "Ultra-fast inference with Groq models.",
+    Spanish: "Inferencia ultrarrápida con modelos de Groq.",
+    French: "Inférence ultrarapide avec les modèles Groq.",
+    Portuguese: "Inferência ultrarrápida com modelos da Groq.",
+  },
+  deepseek: {
+    English: "DeepSeek models discovered live.",
+    Spanish: "Modelos de DeepSeek descubiertos automáticamente.",
+    French: "Modèles DeepSeek détectés automatiquement.",
+    Portuguese: "Modelos da DeepSeek descobertos automaticamente.",
+  },
+  nvidia: {
+    English: "NVIDIA NIM catalog (Llama, Nemotron, Qwen, DeepSeek, Mistral).",
+    Spanish: "Catálogo NVIDIA NIM (Llama, Nemotron, Qwen, DeepSeek, Mistral).",
+    French: "Catalogue NVIDIA NIM (Llama, Nemotron, Qwen, DeepSeek, Mistral).",
+    Portuguese: "Catálogo NVIDIA NIM (Llama, Nemotron, Qwen, DeepSeek, Mistral).",
+  },
+  mistral: {
+    English: "Mistral AI models discovered live.",
+    Spanish: "Modelos de Mistral AI descubiertos automáticamente.",
+    French: "Modèles Mistral AI détectés automatiquement.",
+    Portuguese: "Modelos da Mistral AI descobertos automaticamente.",
+  },
+  xai: {
+    English: "xAI Grok models discovered live.",
+    Spanish: "Modelos Grok de xAI descubiertos automáticamente.",
+    French: "Modèles Grok de xAI détectés automatiquement.",
+    Portuguese: "Modelos Grok da xAI descobertos automaticamente.",
   },
   custom: {
-    English: "Your configured custom API models.",
-    Spanish: "Tus modelos de API personalizada configurados.",
-    French: "Vos modèles d’API personnalisée configurés.",
-    Portuguese: "Seus modelos de API personalizada configurados.",
+    English: "Any other OpenAI-compatible HTTPS API (Cerebras, Together, AMD/vLLM, gateways).",
+    Spanish: "Cualquier otra API HTTPS compatible con OpenAI (Cerebras, Together, AMD/vLLM, gateways).",
+    French: "Toute autre API HTTPS compatible OpenAI (Cerebras, Together, AMD/vLLM, passerelles).",
+    Portuguese: "Qualquer outra API HTTPS compatível com OpenAI (Cerebras, Together, AMD/vLLM, gateways).",
   },
 };
 
@@ -331,230 +343,202 @@ export function getProviderDescription(providerId: AIProviderId, lang: string = 
 // Emergency fallback and curated metadata/platform-access policy, NOT the live catalog.
 // Discovery replaces each provider's list; old IDs are not merged back into a successful refresh.
 export const AI_MODELS: AIModelDefinition[] = [
-  // Google Gemini & Gemma
+  // Google AI Studio (Gemini & Gemma)
   {
-    id: "gemini-3.7-flash",
-    name: "Gemini 3.7 Flash",
+    id: "gemini-4-hydrogen",
+    name: "Gemini 4 Flash",
     provider: "google",
-    description: "Velocidad extrema y alta fidelidad profesional.",
+    description: "Modelo Gemini rápido y estable con redacción multilingüe natural.",
     isFree: true,
+    platformAvailable: true,
     badge: "Default Speed",
-    recommendedFor: "speed"
-  },
-  {
-    id: "gemma-4-31b-it",
-    name: "Gemma 4 31B (Reasoning)",
-    provider: "google",
-    description: "Razonamiento profundo con cadena de pensamiento nativa.",
-    isFree: true,
-    badge: "Default Reasoning",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "gemini-3.1-pro-preview",
-    name: "Gemini 3.1 Pro",
-    provider: "google",
-    description: "El modelo Pro más potente de Google para análisis complejos.",
-    isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "gemini-3.6-flash",
-    name: "Gemini 3.6 Flash",
-    provider: "google",
-    description: "Generación balanceada y ágil de documentos.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
+    recommendedFor: "speed",
   },
   {
     id: "gemini-3.5-flash-lite",
     name: "Gemini 3.5 Flash Lite",
     provider: "google",
-    description: "Máxima ligereza y baja latencia.",
+    description: "Máxima ligereza y baja latencia de Google.",
     isFree: true,
+    platformAvailable: true,
     badge: "Free Tier",
-    recommendedFor: "speed"
+    recommendedFor: "speed",
+  },
+  {
+    id: "gemma-4-31b-it",
+    name: "Gemma 4 31B",
+    provider: "google",
+    description: "Razonamiento profundo con cadena de pensamiento nativa.",
+    isFree: true,
+    platformAvailable: true,
+    badge: "Default Reasoning",
+    recommendedFor: "reasoning",
+  },
+  {
+    id: "gemini-4-neon",
+    name: "Gemini 4 Pro",
+    provider: "google",
+    description: "Modelo Gemini Pro de alta capacidad para análisis profundo y prosa cuidada.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK / Pro",
+    recommendedFor: "reasoning",
   },
 
-  // Anthropic Claude (All Paid / Require BYOK)
+  // Google Vertex AI (BYOK — Express API Key or Service Account)
   {
-    id: "claude-sonnet-5",
-    name: "Claude Sonnet 5",
+    id: "gemini-4-hydrogen",
+    name: "Gemini 4 Flash (Vertex)",
+    provider: "vertex",
+    description: "Modelo Gemini rápido en Google Cloud Vertex AI.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash Lite (Vertex)",
+    provider: "vertex",
+    description: "Baja latencia en Google Cloud Vertex AI.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
+  },
+  {
+    id: "gemini-4-neon",
+    name: "Gemini 4 Pro (Vertex)",
+    provider: "vertex",
+    description: "Máxima capacidad Gemini en Google Cloud Vertex AI.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK / Pro",
+    recommendedFor: "reasoning",
+  },
+
+  // OpenAI (BYOK — live discovery replaces this fallback when key is connected)
+  {
+    id: "gpt-4o",
+    name: "GPT-4o",
+    provider: "openai",
+    description: "Modelo equilibrado de OpenAI para generación y precisión.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "reasoning",
+  },
+  {
+    id: "gpt-4o-mini",
+    name: "GPT-4o Mini",
+    provider: "openai",
+    description: "Velocidad ágil y eficiencia en borradores rápidos.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
+  },
+
+  // Anthropic Claude (BYOK — live discovery replaces this fallback when key is connected)
+  {
+    id: "claude-sonnet-4-5",
+    name: "Claude Sonnet",
     provider: "anthropic",
     description: "Líder en redacción persuasiva y estilo profesional pulido.",
     isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "reasoning"
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "reasoning",
   },
   {
-    id: "claude-opus-5",
-    name: "Claude Opus 5",
+    id: "claude-opus-4-1",
+    name: "Claude Opus",
     provider: "anthropic",
     description: "Máxima inteligencia analítica y profundidad ejecutiva.",
     isFree: false,
-    badge: "BYOK / Elite",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "claude-fable-5",
-    name: "Claude Fable 5",
-    provider: "anthropic",
-    description: "Narrativa atractiva y redacción con fuerte impacto emocional.",
-    isFree: false,
+    platformAvailable: false,
     badge: "BYOK / Pro",
-    recommendedFor: "creative"
+    recommendedFor: "reasoning",
   },
 
-  // OpenAI (All Paid / Require BYOK)
+  // DeepSeek (BYOK)
   {
-    id: "gpt-5.6-sol",
-    name: "GPT-5.6 Sol",
-    provider: "openai",
-    description: "El buque insignia de OpenAI para generación y precisión.",
+    id: "deepseek-chat",
+    name: "DeepSeek Chat",
+    provider: "deepseek",
+    description: "Modelo rápido y versátil de DeepSeek.",
     isFree: false,
-    badge: "BYOK / Frontier",
-    recommendedFor: "reasoning"
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
   },
   {
-    id: "gpt-5.6-luna-pro",
-    name: "GPT-5.6 Luna Pro",
-    provider: "openai",
-    description: "Capacidad de razonamiento paso a paso avanzado.",
+    id: "deepseek-reasoner",
+    name: "DeepSeek Reasoner",
+    provider: "deepseek",
+    description: "Razonamiento paso a paso de DeepSeek.",
     isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "gpt-5.6-terra",
-    name: "GPT-5.6 Terra",
-    provider: "openai",
-    description: "Velocidad ágil y eficiencia en redacción de solicitudes.",
-    isFree: false,
-    badge: "BYOK / Speed",
-    recommendedFor: "speed"
-  },
-  {
-    id: "gpt-5.6-luna",
-    name: "GPT-5.6 Luna",
-    provider: "openai",
-    description: "Excelente balance entre rapidez y profundidad.",
-    isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "speed"
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "reasoning",
   },
 
-  // DeepSeek (All Paid / Require BYOK)
+  // NVIDIA NIM (BYOK)
   {
-    id: "deepseek-v4-pro",
-    name: "DeepSeek V4 Pro",
-    provider: "deepseek",
-    description: "Razonamiento de vanguardia y arquitectura de última generación.",
+    id: "meta/llama-3.3-70b-instruct",
+    name: "Llama 3.3 70B Instruct (NVIDIA)",
+    provider: "nvidia",
+    description: "Modelo instructivo 70B alojado en NVIDIA NIM.",
     isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "deepseek-v4-flash",
-    name: "DeepSeek V4 Flash",
-    provider: "deepseek",
-    description: "Velocidad pura y respuesta instantánea.",
-    isFree: false,
-    badge: "BYOK / Speed",
-    recommendedFor: "speed"
-  },
-  {
-    id: "deepseek-v3.2",
-    name: "DeepSeek V3.2",
-    provider: "deepseek",
-    description: "Modelo probado de alto rendimiento.",
-    isFree: false,
-    badge: "BYOK / Pro",
-    recommendedFor: "speed"
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
   },
 
-  // OpenRouter Free / Multi-Engine (IDs verificados contra /api/v1/models)
+  // Mistral AI (BYOK)
   {
-    id: "z-ai/glm-5.2:free",
-    name: "GLM 5.2 (Free)",
-    provider: "openrouter",
-    description: "Modelo rápido y eficiente de Z.ai, ideal para generación de documentos.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
+    id: "mistral-large-latest",
+    name: "Mistral Large",
+    provider: "mistral",
+    description: "Modelo insignia de Mistral AI con excelente prosa multilingüe.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "reasoning",
   },
   {
-    id: "inclusionai/ling-3.0-flash-fin:free",
-    name: "Ling 3.0 Flash Fin (Free)",
-    provider: "openrouter",
-    description: "Modelo de Inclusion AI optimizado para velocidad y eficiencia.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
+    id: "mistral-small-latest",
+    name: "Mistral Small",
+    provider: "mistral",
+    description: "Modelo ágil y eficiente de Mistral AI.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
   },
+
+  // xAI Grok (BYOK)
   {
-    id: "thinkingmachines/inkling:free",
-    name: "Inkling (Free)",
-    provider: "openrouter",
-    description: "Modelo de Thinking Machines con razonamiento balanceado.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
+    id: "grok-3-mini",
+    name: "Grok 3 Mini",
+    provider: "xai",
+    description: "Modelo rápido de xAI.",
+    isFree: false,
+    platformAvailable: false,
+    badge: "BYOK",
+    recommendedFor: "speed",
   },
+
+  // OpenRouter Free / Auto-Router (live discovery replaces with real zero-pricing models)
   {
-    id: "thinkingmachines/inkling-small:free",
-    name: "Inkling Small (Free)",
+    id: "openrouter/free",
+    name: "Auto-Router (Best Free Model)",
     provider: "openrouter",
-    description: "Versión ligera de Inkling, más rápida y de menor costo.",
+    description: "Enruta automáticamente a los mejores modelos gratuitos disponibles en tiempo real.",
     isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
-  },
-  {
-    id: "poolside/laguna-s-2.1:free",
-    name: "Laguna S 2.1 (Free)",
-    provider: "openrouter",
-    description: "Modelo de Poolside de tamaño medio con buen balance velocidad/calidad.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
-  },
-  {
-    id: "poolside/laguna-xs-2.1:free",
-    name: "Laguna XS 2.1 (Free)",
-    provider: "openrouter",
-    description: "Versión extra pequeña de Laguna, máxima velocidad.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
-  },
-  {
-    id: "nvidia/nemotron-3.5-lightning:free",
-    name: "Nemotron 3.5 Lightning (Free)",
-    provider: "openrouter",
-    description: "Modelo lightning de NVIDIA, ultrarrápido para respuestas inmediatas.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
-  },
-  {
-    id: "nvidia/nemotron-3-ultra-550b-a55b:free",
-    name: "Nemotron 3 Ultra 550B (Free)",
-    provider: "openrouter",
-    description: "Modelo masivo de NVIDIA con razonamiento profundo y alta calidad.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "nvidia/nemotron-3-super-120b-a12b:free",
-    name: "Nemotron 3 Super 120B (Free)",
-    provider: "openrouter",
-    description: "Modelo grande de NVIDIA con excelente razonamiento para análisis complejos.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "reasoning"
+    platformAvailable: true,
+    badge: "Default Speed",
+    recommendedFor: "speed",
   },
   {
     id: "google/gemma-4-31b-it:free",
@@ -562,49 +546,35 @@ export const AI_MODELS: AIModelDefinition[] = [
     provider: "openrouter",
     description: "Acceso gratuito mediante OpenRouter con razonamiento integrado.",
     isFree: true,
+    platformAvailable: true,
     badge: "Free Tier",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "google/gemma-4-26b-a4b-it:free",
-    name: "Gemma 4 26B (OpenRouter Free)",
-    provider: "openrouter",
-    description: "Versión optimizada de Gemma 4 con 26B parámetros y razonamiento ágil.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "reasoning"
-  },
-  {
-    id: "openrouter/free",
-    name: "Auto-Router (Best Free Model)",
-    provider: "openrouter",
-    description: "Enruta automáticamente a los mejores modelos gratuitos disponibles.",
-    isFree: true,
-    badge: "Free Tier",
-    recommendedFor: "speed"
+    recommendedFor: "reasoning",
   },
 
-  // Groq direct (system key, free tier without credit card)
+  // Groq direct (independent free tier fallback; live discovery populates active models)
   {
-    id: "qwen/qwen3.8-27b",
-    name: "Qwen3.8 27B (Groq Free)",
+    id: "llama-3.3-70b-versatile",
+    name: "Llama 3.3 70B (Groq Free)",
     provider: "groq",
-    description: "Qwen3.8 27B de Alibaba en LPUs de Groq, redacción persuasiva rápida.",
+    description: "Modelo instructivo rápido y sólido en español y varios idiomas en Groq.",
     isFree: true,
+    platformAvailable: true,
     badge: "Free Tier",
-    recommendedFor: "speed"
+    recommendedFor: "speed",
   },
   {
     id: "openai/gpt-oss-120b",
     name: "GPT-OSS 120B (Groq Free)",
     provider: "groq",
-    description: "Modelo de razonamiento 120B de OpenAI en LPUs de Groq.",
+    description: "Modelo de razonamiento 120B en LPUs de Groq.",
     isFree: true,
+    platformAvailable: true,
     badge: "Free Tier",
-    recommendedFor: "reasoning"
+    recommendedFor: "reasoning",
   },
 ];
 
-// System defaults for standard non-expert users ($0 Cost, Groq first)
-export const DEFAULT_SPEED_MODEL = "qwen/qwen3.8-27b";
-export const DEFAULT_REASONING_MODEL = "openai/gpt-oss-120b";
+// System defaults for standard non-expert users (Google AI Studio primary, Groq & OpenRouter fallbacks)
+export const DEFAULT_STANDARD_PROVIDER: AIProviderId = "google";
+export const DEFAULT_SPEED_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_REASONING_MODEL = "gemma-4-31b-it";

@@ -35,6 +35,7 @@ import {
   AIProviderId,
   AIModelDefinition,
   DEFAULT_SPEED_MODEL,
+  DEFAULT_STANDARD_PROVIDER,
   getModelDescription,
 } from "@/utils/ai-models";
 import { useLanguage } from "@/components/providers/language-provider";
@@ -203,12 +204,12 @@ export function ModelSelectionDrawer({
   };
 
   const handleResetToStandard = () => {
-    commitApply(DEFAULT_SPEED_MODEL, "groq", 0.7, "", false);
+    commitApply(DEFAULT_SPEED_MODEL, DEFAULT_STANDARD_PROVIDER, 0.7, "", false);
   };
 
   const handleSelectFreeAndApply = () => {
     setShowBYOKWarning(false);
-    commitApply(DEFAULT_SPEED_MODEL, "groq", 0.7, "", false);
+    commitApply(DEFAULT_SPEED_MODEL, DEFAULT_STANDARD_PROVIDER, 0.7, "", false);
   };
 
   const handleGoToSettings = () => {

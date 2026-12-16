@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { isPublicIPAddress, resolvePublicAddresses, createCustomAPIFetch } from "../utils/custom-api-transport.ts";
 
 const publicAddresses = [{ address: "8.8.8.8", family: 4 }, { address: "2606:4700:4700::1111", family: 6 }];
@@ -40,7 +41,7 @@ test("custom fetch pins verified addresses to TLS, preserves hostname, removes a
       assert.equal(options.servername, "api.example.com"); assert.equal(options.agent, false);
       assert.equal(options.headers.host, "api.example.com"); assert.equal(options.headers.authorization, "Bearer own-key");
       assert.equal(options.headers.cookie, undefined); assert.equal(options.headers["proxy-authorization"], undefined);
-      assert.equal(options.headers["accept-encoding"], "identity"); assert.equal(body, '{"model":"private-id"}');
+      assert.equal(options.headers["accept-encoding"], "gzip, deflate, br"); assert.equal(body, '{"model":"private-id"}');
       options.lookup("api.example.com", { all: true }, (error, addresses) => { assert.ifError(error); assert.deepEqual(addresses, publicAddresses); });
       options.lookup("api.example.com", { family: 4 }, (error, address, family) => { assert.ifError(error); assert.equal(address, "8.8.8.8"); assert.equal(family, 4); });
     }),
@@ -64,11 +65,29 @@ test("private/rebinding answers never reach the HTTPS request", async () => {
   await assert.rejects(safeFetch("https://api.example.com/v1/models")); assert.equal(requests, 0);
 });
 
-test("redirects, unsolicited compression and invalid HTTP status fail closed", async () => {
-  for (const options of [{ status: 302, headers: { location: "http://127.0.0.1/admin" } }, { headers: { "content-encoding": "gzip" } }, { status: 600 }]) {
+test("redirects, unsupported compression and invalid HTTP status fail closed", async () => {
+  for (const options of [{ status: 302, headers: { location: "http://127.0.0.1/admin" } }, { headers: { "content-encoding": "zstd" } }, { status: 600 }]) {
     const safeFetch = createCustomAPIFetch("https://api.example.com/v1", { lookup: publicLookup, request: fakeTransport(null, options) });
     await assert.rejects(safeFetch("https://api.example.com/v1/models"));
   }
+});
+
+test("gzip responses decompress cleanly and still enforce the 8MB decompressed ceiling", async () => {
+  const validGzip = gzipSync(Buffer.from('{"data":[{"id":"compressed-model"}]}'));
+  const okFetch = createCustomAPIFetch("https://api.example.com/v1", {
+    lookup: publicLookup,
+    request: fakeTransport(null, { headers: { "content-type": "application/json", "content-encoding": "gzip" }, chunks: [validGzip] }),
+  });
+  const okRes = await okFetch("https://api.example.com/v1/models");
+  assert.deepEqual(await okRes.json(), { data: [{ id: "compressed-model" }] });
+
+  const bombGzip = gzipSync(Buffer.alloc(8 * 1024 * 1024 + 1024));
+  const bombFetch = createCustomAPIFetch("https://api.example.com/v1", {
+    lookup: publicLookup,
+    request: fakeTransport(null, { headers: { "content-encoding": "gzip" }, chunks: [bombGzip] }),
+  });
+  const bombRes = await bombFetch("https://api.example.com/v1/models");
+  await assert.rejects(bombRes.arrayBuffer(), /grande/);
 });
 
 test("response streaming has a byte ceiling even without content-length", async () => {

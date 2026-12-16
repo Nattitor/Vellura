@@ -5,6 +5,7 @@ import { createClient } from "@/utils/supabase/server";
 import { parseStoredUserKeys, encryptUserKeys, getConfiguredProviders } from "@/utils/byok";
 import { AI_PROVIDERS } from "@/utils/ai-models";
 import { normalizeCustomBaseURL, readCustomAPIConfig, validateCustomAPIConfig } from "@/utils/custom-api-config";
+import { readVertexConfig, validateVertexConfig, type VertexAuthMode } from "@/utils/vertex-config";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 
 const ALLOWED_UI_LANGUAGES = new Set(["English", "Spanish", "French", "Portuguese"]);
@@ -183,6 +184,7 @@ export async function updateProviderKey(provider: string, key: string) {
     return { error: "Proveedor o API key inválidos." };
   }
   if (provider === "custom" && key.trim()) return { error: "Configura la URL y la clave desde API personalizada." };
+  if (provider === "vertex" && key.trim()) return { error: "Configura Google Vertex AI desde su panel dedicado." };
   const supabase = await createClient();
 
   const {
@@ -261,6 +263,90 @@ export async function updateCustomProvider(input: { baseURL: string; apiKey: str
   catch { return { error: "No se pudieron cifrar las claves. No se modificó la configuración." }; }
   const { error } = await supabase.from("profiles").update({ byok_key: encrypted }).eq("id", user.id);
   if (error) return { error: "No se pudo guardar la API personalizada." };
+  revalidatePath("/dashboard", "layout");
+  return { success: true, configuredProviders: Object.keys(keys) };
+}
+
+export async function updateVertexProvider(input: {
+  mode: VertexAuthMode;
+  apiKey?: string;
+  projectId?: string;
+  location?: string;
+  serviceAccountJson?: string;
+  modelIds: string;
+}) {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    (input.mode !== "express" && input.mode !== "service_account") ||
+    typeof input.modelIds !== "string" ||
+    input.modelIds.length > 10_050 ||
+    (input.apiKey !== undefined && (typeof input.apiKey !== "string" || input.apiKey.length > 4096 || /[\x00-\x1f\x7f]/.test(input.apiKey))) ||
+    (input.serviceAccountJson !== undefined && (typeof input.serviceAccountJson !== "string" || input.serviceAccountJson.length > 32_768))
+  ) {
+    return { error: "Configuración de Google Vertex AI inválida." };
+  }
+
+  const supabase = await createClient();
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) return { error: "Not authenticated" };
+
+  const { data: profile, error: readError } = await supabase.from("profiles").select("byok_key").eq("id", user.id).single();
+  if (readError || !profile) return { error: "No se pudo cargar la configuración actual." };
+
+  let keys: Record<string, string>;
+  try { keys = parseStoredUserKeys(profile.byok_key, true); }
+  catch { return { error: "No se pudieron leer las claves guardadas. No se modificó la configuración." }; }
+
+  const previous = readVertexConfig(keys.vertex);
+  try {
+    if (input.mode === "express") {
+      const apiKey = input.apiKey?.trim() || (previous?.mode === "express" ? previous.apiKey : "");
+      const config = validateVertexConfig({ mode: "express", apiKey, modelIds: input.modelIds });
+      keys.vertex = JSON.stringify(config);
+    } else {
+      const rawJson = input.serviceAccountJson?.trim() || "";
+      const desiredProject = input.projectId?.trim().toLowerCase() || "";
+      const desiredLocation = input.location?.trim().toLowerCase() || "global";
+      const canReusePrevious =
+        !rawJson &&
+        previous?.mode === "service_account" &&
+        (!desiredProject || desiredProject === previous.projectId) &&
+        desiredLocation === previous.location;
+
+      if (!rawJson && !canReusePrevious) {
+        return { error: "Al cambiar el proyecto o la región debes ingresar el JSON de cuenta de servicio nuevamente." };
+      }
+
+      const config = rawJson
+        ? validateVertexConfig({
+            mode: "service_account",
+            serviceAccountJson: rawJson,
+            projectId: input.projectId,
+            location: input.location,
+            modelIds: input.modelIds,
+          })
+        : validateVertexConfig({
+            mode: "service_account",
+            projectId: previous!.mode === "service_account" ? previous!.projectId : input.projectId,
+            location: previous!.mode === "service_account" ? previous!.location : input.location,
+            clientEmail: previous!.mode === "service_account" ? previous!.clientEmail : "",
+            privateKey: previous!.mode === "service_account" ? previous!.privateKey : "",
+            modelIds: input.modelIds,
+          });
+      keys.vertex = JSON.stringify(config);
+    }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Configuración de Google Vertex AI inválida." };
+  }
+
+  let encrypted: string;
+  try { encrypted = encryptUserKeys(keys); }
+  catch { return { error: "No se pudieron cifrar las claves. No se modificó la configuración." }; }
+
+  const { error } = await supabase.from("profiles").update({ byok_key: encrypted }).eq("id", user.id);
+  if (error) return { error: "No se pudo guardar la configuración de Google Vertex AI." };
+
   revalidatePath("/dashboard", "layout");
   return { success: true, configuredProviders: Object.keys(keys) };
 }

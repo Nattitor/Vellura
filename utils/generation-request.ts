@@ -11,9 +11,20 @@ export class InvalidGenerationRequestError extends Error {
   }
 }
 
-const PROVIDERS: ReadonlySet<string> = new Set([
-  "google", "openai", "anthropic", "deepseek", "openrouter", "groq", "custom",
-]);
+const ALL_PROVIDERS: readonly AIProviderId[] = [
+  "google",
+  "vertex",
+  "openai",
+  "anthropic",
+  "openrouter",
+  "groq",
+  "deepseek",
+  "nvidia",
+  "mistral",
+  "xai",
+  "custom",
+];
+const PROVIDERS: ReadonlySet<string> = new Set(ALL_PROVIDERS);
 
 function readString(value: unknown, field: string, maxLength: number, fallback?: string) {
   if (value === undefined && fallback !== undefined) return fallback;

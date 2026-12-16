@@ -1,9 +1,13 @@
-/** AI SDK 7's textStream omits error parts; preserve them for safe fallback. */
+/** AI SDK 7's textStream omits error parts; preserve them for safe fallback and reasoning heartbeats. */
 export function generationTextStream<Part extends { type: string }>(stream: ReadableStream<Part>) {
   return stream.pipeThrough(new TransformStream<Part, string>({
     transform(part, controller) {
       if (part.type === "text-delta" && "text" in part && typeof part.text === "string") {
         controller.enqueue(part.text);
+      } else if (part.type === "reasoning-delta" || part.type === "reasoning") {
+        // Emit an empty keepalive chunk so openGenerationStream recognizes active
+        // reasoning progress and does not prematurely abort slow-thinking models.
+        controller.enqueue("");
       } else if (part.type === "error") {
         controller.error("error" in part ? part.error : new Error("AI stream failed."));
       } else if (part.type === "abort") {
@@ -47,6 +51,7 @@ interface GenerationStreamOptions<Candidate extends GenerationCandidate> {
   onFinish: (text: string, candidate: Candidate) => Promise<void>;
   onCandidateError?: (candidate: Candidate, error: unknown) => void;
   connectTimeoutMs?: number;
+  maxProbeTimeoutMs?: number;
 }
 
 /**
@@ -59,7 +64,8 @@ export async function openGenerationStream<Candidate extends GenerationCandidate
   openStream,
   onFinish,
   onCandidateError,
-  connectTimeoutMs = 4500,
+  connectTimeoutMs = 7000,
+  maxProbeTimeoutMs = Math.max(connectTimeoutMs * 3, 25_000),
 }: GenerationStreamOptions<Candidate>) {
   const exhaustedProviders = new Set<string>();
 
@@ -75,23 +81,32 @@ export async function openGenerationStream<Candidate extends GenerationCandidate
       void reader?.cancel(attemptSignal.reason).catch(() => undefined);
     };
     attemptSignal.addEventListener("abort", cancelProbe, { once: true });
-    const timeout = setTimeout(() => {
+
+    const abortForTimeout = () => {
       attempt.abort(new DOMException("AI connection timed out.", "TimeoutError"));
-    }, connectTimeoutMs);
+    };
+    let idleTimeout = setTimeout(abortForTimeout, connectTimeoutMs);
+    const hardTimeout = setTimeout(abortForTimeout, maxProbeTimeoutMs);
+    const refreshIdleTimeout = () => {
+      clearTimeout(idleTimeout);
+      idleTimeout = setTimeout(abortForTimeout, connectTimeoutMs);
+    };
 
     try {
       reader = openStream(candidate, attemptSignal).getReader();
       attemptSignal.throwIfAborted();
       let first = await reader.read();
       attemptSignal.throwIfAborted();
-      // Some SDKs emit empty deltas before their first actual text token.
+      // Some SDKs emit empty deltas (or reasoning heartbeats) before their first text token.
       while (!first.done && first.value.length === 0) {
+        refreshIdleTimeout();
         first = await reader.read();
         attemptSignal.throwIfAborted();
       }
       if (first.done) throw new Error("AI returned an empty stream.");
 
-      clearTimeout(timeout);
+      clearTimeout(idleTimeout);
+      clearTimeout(hardTimeout);
       attemptSignal.removeEventListener("abort", cancelProbe);
       const liveReader = reader;
       let pendingFirst: ReadableStreamReadResult<string> | undefined = first;
@@ -145,12 +160,13 @@ export async function openGenerationStream<Candidate extends GenerationCandidate
       signal.throwIfAborted();
       const status = getProviderErrorStatus(error);
       if ((status === 429 || status === 403) &&
-          (candidate.provider === "openrouter" || candidate.provider === "groq")) {
+          (candidate.provider === "google" || candidate.provider === "openrouter" || candidate.provider === "groq")) {
         exhaustedProviders.add(candidate.provider);
       }
       onCandidateError?.(candidate, error);
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(idleTimeout);
+      clearTimeout(hardTimeout);
       attemptSignal.removeEventListener("abort", cancelProbe);
     }
   }

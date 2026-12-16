@@ -3,20 +3,34 @@ import { AI_MODELS, AI_PROVIDERS, type AIModelDefinition, type AIProviderId } fr
 import { readCustomAPIConfig } from "./custom-api-config";
 import { createCustomAPIFetch } from "./custom-api-transport";
 import { ModelCatalogCache, normalizeProviderModels, readModelListResponse, type ModelCatalog, type ProviderCatalogSnapshot } from "./model-discovery";
+import { getVertexAccessToken, getVertexPublisherModelsURL, readVertexConfig, type VertexAPIConfig } from "./vertex-config";
 
 const cache = new ModelCatalogCache();
-const endpoints: Record<Exclude<AIProviderId, "custom">, string> = {
+
+const endpoints: Partial<Record<AIProviderId, string>> = {
   google: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
   openai: "https://api.openai.com/v1/models",
   anthropic: "https://api.anthropic.com/v1/models?limit=1000",
   deepseek: "https://api.deepseek.com/models",
   openrouter: "https://openrouter.ai/api/v1/models?output_modalities=text&limit=500&offset=0",
   groq: "https://api.groq.com/openai/v1/models",
+  nvidia: "https://integrate.api.nvidia.com/v1/models",
+  mistral: "https://api.mistral.ai/v1/models",
+  xai: "https://api.x.ai/v1/models",
 };
+
+/**
+ * Invalidates cached discovery snapshots for a provider (for instance after a
+ * live 404 model-not-found error during generation).
+ */
+export function invalidateProviderCatalog(provider: AIProviderId, scope: string = "platform") {
+  cache.invalidate(`${scope}:${provider}:`);
+}
 
 async function discover(provider: AIProviderId, apiKey: string, baseURL?: string) {
   const request = baseURL ? createCustomAPIFetch(baseURL) : fetch;
   const initial = provider === "custom" ? `${baseURL}/models` : endpoints[provider];
+  if (!initial) throw new Error(`No discovery endpoint for provider ${provider}`);
   const url = new URL(initial);
   const headers: Record<string, string> = { Accept: "application/json" };
   if (provider === "google") headers["x-goog-api-key"] = apiKey;
@@ -57,6 +71,45 @@ async function discover(provider: AIProviderId, apiKey: string, baseURL?: string
   throw new Error("Model pagination limit reached");
 }
 
+async function discoverVertex(config: VertexAPIConfig): Promise<AIModelDefinition[]> {
+  if (config.mode === "service_account") {
+    const token = await getVertexAccessToken(config);
+    const url = new URL(getVertexPublisherModelsURL(config));
+    const signal = AbortSignal.timeout(6000);
+    const entries: unknown[] = [];
+    const cursors = new Set<string>();
+    for (let page = 0; page < 4; page++) {
+      const raw = await readModelListResponse(
+        await fetch(url, {
+          headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+          signal,
+          redirect: "error",
+          cache: "no-store",
+        })
+      );
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid Vertex model list");
+      const data = raw as Record<string, unknown>;
+      const items = data.publisherModels ?? data.models;
+      if (!Array.isArray(items)) throw new Error("Invalid Vertex model list");
+      entries.push(...items);
+      if (entries.length > 2000) throw new Error("Vertex model catalog too large");
+      if (typeof data.nextPageToken === "string" && data.nextPageToken) {
+        if (cursors.has(data.nextPageToken)) throw new Error("Repeated Vertex model cursor");
+        cursors.add(data.nextPageToken);
+        url.searchParams.set("pageToken", data.nextPageToken);
+      } else {
+        break;
+      }
+    }
+    const normalized = normalizeProviderModels("vertex", { publisherModels: entries }, AI_MODELS);
+    if (normalized.length > 0) return normalized;
+  }
+
+  // Vertex Express mode does not expose a full publisher model listing endpoint;
+  // fall back cleanly to curated Vertex Gemini models (manual IDs are merged below).
+  throw new Error("Vertex live listing unavailable");
+}
+
 export async function getModelCatalog(params: {
   userId: string;
   userKeys: Record<string, string>;
@@ -64,12 +117,38 @@ export async function getModelCatalog(params: {
   onlyProviders?: AIProviderId[];
 }): Promise<ModelCatalog> {
   const custom = readCustomAPIConfig(params.userKeys.custom);
+  const vertex = readVertexConfig(params.userKeys.vertex);
   const providers = params.onlyProviders ?? Object.keys(AI_PROVIDERS) as AIProviderId[];
   const snapshots = await Promise.all(providers.map(async (provider): Promise<[AIProviderId, ProviderCatalogSnapshot]> => {
-    const manual: AIModelDefinition[] = provider === "custom" && custom ? custom.modelIds.map((id) => ({
-      id, name: id, provider: "custom", description: "", isFree: false, platformAvailable: false, badge: "BYOK",
-    })) : [];
+    const manual: AIModelDefinition[] = provider === "custom" && custom
+      ? custom.modelIds.map((id) => ({
+          id, name: id, provider: "custom", description: "", isFree: false, platformAvailable: false, badge: "BYOK",
+        }))
+      : provider === "vertex" && vertex
+        ? vertex.modelIds.map((id) => ({
+            id, name: id, provider: "vertex", description: "", isFree: false, platformAvailable: false, badge: "BYOK",
+          }))
+        : [];
+
     const fallback = provider === "custom" ? manual : AI_MODELS.filter((model) => model.provider === provider);
+
+    if (provider === "vertex") {
+      if (!vertex) return [provider, { models: fallback, source: "unconfigured", updatedAt: null }];
+      const identity = createHash("sha256").update(JSON.stringify(vertex)).digest("hex");
+      const snapshot = await cache.get(
+        `${params.userId}:vertex:${identity}`,
+        () => discoverVertex(vertex),
+        fallback,
+        params.force
+      );
+      if (manual.length) {
+        const ids = new Set(snapshot.models.map((model) => model.id));
+        snapshot.models = [...snapshot.models, ...manual.filter((model) => !ids.has(model.id))];
+        if (snapshot.source === "fallback" && vertex.mode === "express") snapshot.source = "manual";
+      }
+      return [provider, snapshot];
+    }
+
     const ownKey = provider === "custom" ? custom?.apiKey : params.userKeys[provider];
     // Paid providers NEVER use an administrator's key, not even for discovery.
     const apiKey = ownKey || (provider === "google" ? process.env.GOOGLE_GENERATIVE_AI_API_KEY :

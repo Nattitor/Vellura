@@ -1,11 +1,15 @@
 import { createClient } from "@/utils/supabase/server";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
-import { createOpenAI } from "@ai-sdk/openai";
 import { generateText, type LanguageModel } from "ai";
 import { NextResponse } from "next/server";
 import mammoth from "mammoth";
 import { extractText } from "unpdf";
 import { parseStoredUserKeys } from "@/utils/byok";
+import type { AIModelDefinition, AIProviderId } from "@/utils/ai-models";
+import { resolveAIModel } from "@/utils/ai-providers";
+import { getModelCatalog, invalidateProviderCatalog } from "@/utils/model-catalog";
+import { selectStandardModels } from "@/utils/model-discovery";
+import { getPlatformProviderOrder, modelHealth } from "@/utils/model-health";
+import { getProviderErrorStatus } from "@/utils/generation-stream";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { formatRawResumeTextLocally, getLocalResumeWarning } from "@/utils/resume-local-format";
 import { buildResumeParsingPrompt } from "@/utils/resume-prompt";
@@ -50,6 +54,16 @@ function cleanMarkdownSpacing(text: string): string {
     .replace(/[ \t]+$/gm, "") // trim trailing line spaces
     .replace(/\n{3,}/g, "\n\n") // max 1 blank line between blocks
     .trim();
+}
+
+function supportsMultimodalPdf(model: AIModelDefinition): boolean {
+  if (model.provider === "google" || model.provider === "vertex" || model.provider === "anthropic" || model.provider === "openai") {
+    return true;
+  }
+  if (model.provider === "openrouter") {
+    return /(?:gemini|claude|gpt-4o|gemma-4)/i.test(model.id);
+  }
+  return false;
 }
 
 export async function POST(req: Request) {
@@ -142,124 +156,82 @@ export async function POST(req: Request) {
 
     const parsingInstruction = buildResumeParsingPrompt({ autoTranslate, targetLanguage });
 
-    // 5. Multi-Provider AI Cascade Runner
-    // EXACT ORDER (Groq first — most reliable free quota):
-    // 1st: Groq Qwen3.8 27B (text path; scanned PDFs without extractable text
-    //   skip Groq and fall through to Google multimodal below)
-    // 2nd-3rd: Google direct (Gemini 3.7 Flash + Gemma 4 31B, multimodal PDF support)
-    // 4th-8th: OpenRouter free-tier (Nemotron Ultra/Super, Gemma 26B, Inkling, GLM 5.2)
-    // Tier 3 local fallback (formatRawResumeTextLocally) runs if every candidate fails.
-    let structuredResumeText = "";
+    // 5. Dynamic Multi-Provider AI Cascade (unified with /api/generate live catalog — zero hardcoded IDs)
+    const platformOrder = getPlatformProviderOrder();
+    const configuredByokProviders = Object.keys(userKeys) as AIProviderId[];
+    const providersToDiscover = Array.from(new Set<AIProviderId>([...platformOrder, ...configuredByokProviders]));
+
+    const catalog = await getModelCatalog({
+      userId: user.id,
+      userKeys,
+      onlyProviders: providersToDiscover,
+    });
+
+    const hasPlatformKey = (provider: AIProviderId) =>
+      provider === "google"
+        ? !!process.env.GOOGLE_GENERATIVE_AI_API_KEY
+        : provider === "groq"
+          ? !!process.env.GROQ_API_KEY
+          : provider === "openrouter"
+            ? !!process.env.OPENROUTER_API_KEY
+            : false;
+
+    const availablePlatformModels = catalog.models.filter(
+      (model) => (hasPlatformKey(model.provider) || !!userKeys[model.provider]) && (model.platformAvailable ?? model.isFree)
+    );
+
+    const standardModels = selectStandardModels(availablePlatformModels, "speed", {
+      providerOrder: platformOrder,
+      health: modelHealth,
+      maxPerProvider: 2,
+    });
+
+    // If the user configured BYOK providers (e.g. Vertex, OpenAI, Anthropic, NVIDIA, Mistral, xAI, Custom),
+    // append up to 1 model per BYOK provider as fallback when platform models are unavailable or exhausted.
+    const seen = new Set(standardModels.map((m) => `${m.provider}:${m.id}`));
+    const byokFallbacks: AIModelDefinition[] = [];
+    for (const provider of configuredByokProviders) {
+      const candidate = catalog.models.find(
+        (model) => model.provider === provider && !seen.has(`${model.provider}:${model.id}`)
+      );
+      if (candidate) {
+        seen.add(`${candidate.provider}:${candidate.id}`);
+        byokFallbacks.push(candidate);
+      }
+    }
 
     const aiCandidates: Array<{
       name: string;
-      getModel: () => LanguageModel;
-      canMultimodalPdf?: boolean;
+      provider: AIProviderId;
+      modelId: string;
+      model: LanguageModel;
+      canMultimodalPdf: boolean;
     }> = [];
 
-    const openrouterKey = userKeys.openrouter || process.env.OPENROUTER_API_KEY;
-    const googleKey = userKeys.google || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-    const groqKey = userKeys.groq || process.env.GROQ_API_KEY;
-
-    const getOpenRouterClient = () => {
-      if (!openrouterKey) return null;
-      return createOpenAI({
-        baseURL: "https://openrouter.ai/api/v1",
-        apiKey: openrouterKey,
-        headers: {
-          "HTTP-Referer": "https://vellura-ai.vercel.app",
-          "X-Title": "Vellura AI Resume Parser",
-        },
-      });
-    };
-
-    const openrouterClient = getOpenRouterClient();
-
-    const getGroqClient = () => {
-      if (!groqKey) return null;
-      return createOpenAI({
-        baseURL: "https://api.groq.com/openai/v1",
-        apiKey: groqKey,
-      });
-    };
-
-    const groqClient = getGroqClient();
-
-    // Groq direct FIRST (most reliable, independent free quota, no credit card).
-    // Text-only path (multimodal PDF falls through to Google direct below,
-    // which sets canMultimodalPdf).
-    if (groqClient) {
-      aiCandidates.push({
-        name: "Qwen3.8 27B (Groq)",
-        getModel: () => groqClient("qwen/qwen3.8-27b"),
-      });
-    }
-
-    // GPT-OSS 120B intentionally NOT included here: structuring a resume
-    // doesn't need a 120B reasoner, and a Groq 429 on Qwen would likely
-    // repeat on the same account. Single Groq attempt → fast failover.
-    // (GPT-OSS 120B remains the reasoning candidate in app/api/generate.)
-
-    // Google direct AFTER Groq (multimodal PDF support)
-    if (googleKey) {
-      const googleClient = createGoogleGenerativeAI({ apiKey: googleKey });
-      aiCandidates.push({
-        name: "Gemini 3.7 Flash (Direct Google)",
-        getModel: () => googleClient("gemini-3.7-flash"),
-        canMultimodalPdf: true,
-      });
-      aiCandidates.push({
-        name: "Gemma 4 31B (Direct Google)",
-        getModel: () => googleClient("gemma-4-31b-it"),
-        canMultimodalPdf: true,
-      });
-    }
-
-    // 1st OpenRouter Priority: Nemotron 3 Ultra 550B (best reasoning free model)
-
-    if (openrouterClient) {
-      aiCandidates.push({
-        name: "Nemotron 3 Ultra 550B (OpenRouter)",
-        getModel: () => openrouterClient("nvidia/nemotron-3-ultra-550b-a55b:free"),
-      });
-    }
-
-    // 2nd Priority: Nemotron 3 Super 120B
-    if (openrouterClient) {
-      aiCandidates.push({
-        name: "Nemotron 3 Super 120B (OpenRouter)",
-        getModel: () => openrouterClient("nvidia/nemotron-3-super-120b-a12b:free"),
-      });
-    }
-
-    // 3rd Priority: Gemma 4 26B (OpenRouter)
-    if (openrouterClient) {
-      aiCandidates.push({
-        name: "Gemma 4 26B (OpenRouter)",
-        getModel: () => openrouterClient("google/gemma-4-26b-a4b-it:free"),
-      });
-    }
-
-    // 4th Priority: Inkling (balanced)
-    if (openrouterClient) {
-      aiCandidates.push({
-        name: "Inkling (OpenRouter)",
-        getModel: () => openrouterClient("thinkingmachines/inkling:free"),
-      });
-    }
-
-    // 5th Priority (Last): GLM 5.2 (speed fallback)
-    if (openrouterClient) {
-      aiCandidates.push({
-        name: "GLM 5.2 (OpenRouter)",
-        getModel: () => openrouterClient("z-ai/glm-5.2:free"),
-      });
+    for (const definition of [...standardModels, ...byokFallbacks]) {
+      try {
+        const resolved = resolveAIModel({
+          providerId: definition.provider,
+          modelId: definition.id,
+          models: catalog.models,
+          userKeys,
+        });
+        aiCandidates.push({
+          name: `${definition.name} (${definition.provider})`,
+          provider: definition.provider,
+          modelId: definition.id,
+          model: resolved.model,
+          canMultimodalPdf: supportsMultimodalPdf(definition),
+        });
+      } catch {
+        // Skip candidates whose credentials are absent or invalid.
+      }
     }
 
     const isPdf = fileName.endsWith(".pdf") || fileType === "application/pdf";
     const isSparsePdf = isPdf && rawExtractedText.trim().length < SPARSE_PDF_TEXT_THRESHOLD;
     // For scanned or sparse-text PDFs (e.g. a lone "Page 1" watermark), try multimodal
-    // PDF candidates first so text-only Groq does not hallucinate from 8 characters.
+    // PDF candidates first so text-only models do not hallucinate from 8 characters.
     const orderedCandidates = isSparsePdf
       ? [
           ...aiCandidates.filter((candidate) => candidate.canMultimodalPdf),
@@ -267,20 +239,21 @@ export async function POST(req: Request) {
         ]
       : aiCandidates;
 
+    let structuredResumeText = "";
     const pipelineDeadline = Date.now() + TOTAL_PIPELINE_BUDGET_MS;
+    const exhaustedProviders = new Set<AIProviderId>();
 
-    // Execute AI Pipeline across candidates in strict order within total budget
+    // Execute AI Pipeline across dynamically discovered candidates within total budget
     for (const candidate of orderedCandidates) {
+      if (exhaustedProviders.has(candidate.provider)) continue;
       const remainingMs = pipelineDeadline - Date.now();
       if (remainingMs < 1500) break;
-      const attemptTimeoutMs = Math.min(9000, remainingMs);
+      const attemptTimeoutMs = Math.min(11_000, remainingMs);
 
       try {
-        console.log(`Attempting CV parsing with candidate: ${candidate.name}...`);
-
         if (candidate.canMultimodalPdf && isSparsePdf) {
           const result = await generateText({
-            model: candidate.getModel(),
+            model: candidate.model,
             maxRetries: 0,
             abortSignal: AbortSignal.timeout(attemptTimeoutMs),
             messages: [
@@ -301,24 +274,37 @@ export async function POST(req: Request) {
             ],
           });
           if (result.text && result.text.trim().length > 50) {
+            modelHealth.recordSuccess(candidate.provider, candidate.modelId);
             structuredResumeText = cleanMarkdownSpacing(result.text);
             break;
           }
         } else if (!isSparsePdf && rawExtractedText && rawExtractedText.trim().length > 0) {
           const result = await generateText({
-            model: candidate.getModel(),
+            model: candidate.model,
             maxRetries: 0,
             abortSignal: AbortSignal.timeout(attemptTimeoutMs),
             prompt: `${parsingInstruction}\n\nRAW RESUME TEXT:\n${rawExtractedText.slice(0, MAX_RESUME_CHARS)}`,
           });
           if (result.text && result.text.trim().length > 50) {
+            modelHealth.recordSuccess(candidate.provider, candidate.modelId);
             structuredResumeText = cleanMarkdownSpacing(result.text);
             break;
           }
         }
       } catch (candidateErr: unknown) {
-        const message = candidateErr instanceof Error ? candidateErr.message : String(candidateErr);
-        console.warn(`Candidate ${candidate.name} failed:`, message);
+        const status = getProviderErrorStatus(candidateErr);
+        modelHealth.recordFailure(candidate.provider, candidate.modelId, status);
+        if (status === 404 || status === 410) {
+          invalidateProviderCatalog(candidate.provider, userKeys[candidate.provider] ? user.id : "platform");
+        }
+        if (status === 429 || status === 403) {
+          exhaustedProviders.add(candidate.provider);
+        }
+        console.warn("CV parsing candidate unavailable", {
+          provider: candidate.provider,
+          model: candidate.modelId,
+          status,
+        });
       }
     }
 
@@ -357,7 +343,7 @@ export async function POST(req: Request) {
       { status: 422 }
     );
   } catch (error: unknown) {
-    console.error("Resume parsing fatal error:", error);
+    console.error("Resume parsing fatal error:", error instanceof Error ? error.name : "UnknownError");
     return new NextResponse(
       "No se pudo procesar el archivo. Verifica el formato del documento e inténtalo de nuevo.",
       { status: 500 }

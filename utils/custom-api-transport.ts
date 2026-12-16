@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { Readable } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 const blocked = new BlockList();
 for (const [address, prefix] of [
@@ -44,10 +45,22 @@ function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+function createDecompressor(encodingHeader: string | string[] | undefined) {
+  const raw = Array.isArray(encodingHeader) ? encodingHeader.join(",") : encodingHeader;
+  const encoding = raw?.trim().toLowerCase() ?? "";
+  if (!encoding || encoding === "identity") return null;
+  if (encoding === "gzip" || encoding === "x-gzip") return createGunzip();
+  if (encoding === "deflate") return createInflate();
+  if (encoding === "br") return createBrotliDecompress();
+  throw new Error(`Compresión no soportada por la API personalizada (${encoding}).`);
+}
+
 /**
  * Server-only fetch for a user-selected origin. DNS is validated AND pinned to
  * this TLS connection (a preflight check followed by normal fetch is unsafe).
  * No redirects, proxies, local addresses, cookies or platform credentials.
+ * Supports bounded streaming decompression (gzip, deflate, br) so endpoints
+ * behind Cloudflare/NVIDIA/LiteLLM work while defending against zip-bombs.
  */
 export function createCustomAPIFetch(baseURL: string, dependencies: {
   lookup?: Lookup;
@@ -72,7 +85,7 @@ export function createCustomAPIFetch(baseURL: string, dependencies: {
     signal.throwIfAborted();
     const headers = new Headers(init?.headers ?? source?.headers);
     headers.set("host", target.host);
-    headers.set("accept-encoding", "identity");
+    headers.set("accept-encoding", "gzip, deflate, br");
     headers.delete("cookie");
     headers.delete("proxy-authorization");
     const body = init?.body ?? (source?.body ? new Uint8Array(await source.arrayBuffer()) : null);
@@ -106,11 +119,15 @@ export function createCustomAPIFetch(baseURL: string, dependencies: {
           reject(new Error("La API personalizada no puede redirigir peticiones."));
           return;
         }
-        if (message.headers["content-encoding"] && message.headers["content-encoding"] !== "identity") {
+        let decompressor: ReturnType<typeof createDecompressor>;
+        try {
+          decompressor = createDecompressor(message.headers["content-encoding"]);
+        } catch (err) {
           message.destroy();
-          reject(new Error("La API debe admitir respuestas sin compresión."));
+          reject(err);
           return;
         }
+
         const responseHeaders = new Headers();
         for (const [key, value] of Object.entries(message.headers)) {
           if (value !== undefined) responseHeaders.set(key, Array.isArray(value) ? value.join(", ") : value);
@@ -119,12 +136,28 @@ export function createCustomAPIFetch(baseURL: string, dependencies: {
         if (Number(responseHeaders.get("content-length")) > maxBytes) {
           message.destroy(); reject(new Error("La respuesta de la API personalizada es demasiado grande.")); return;
         }
+        if (decompressor) {
+          responseHeaders.delete("content-encoding");
+          responseHeaders.delete("content-length");
+        }
         if (status === 204 || status === 205) { message.resume(); resolve(new Response(null, { status, headers: responseHeaders })); return; }
+
+        const decodedNodeStream = decompressor ? message.pipe(decompressor) : message;
+        if (decompressor) {
+          message.on("error", (err) => decompressor.destroy(err));
+        }
+
         let received = 0;
-        const stream = (Readable.toWeb(message) as ReadableStream<Uint8Array>).pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        const stream = (Readable.toWeb(decodedNodeStream) as ReadableStream<Uint8Array>).pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             received += chunk.byteLength;
-            if (received > maxBytes) { controller.error(new Error("La respuesta de la API personalizada es demasiado grande.")); message.destroy(); return; }
+            if (received > maxBytes) {
+              const err = new Error("La respuesta de la API personalizada es demasiado grande.");
+              controller.error(err);
+              decompressor?.destroy(err);
+              message.destroy();
+              return;
+            }
             controller.enqueue(chunk);
           },
         }));

@@ -2,6 +2,7 @@ import { createClient } from "@/utils/supabase/server";
 import { parseStoredUserKeys } from "@/utils/byok";
 import { getModelCatalog } from "@/utils/model-catalog";
 import { publicCustomAPIConfig, readCustomAPIConfig } from "@/utils/custom-api-config";
+import { publicVertexConfig, readVertexConfig } from "@/utils/vertex-config";
 
 export const runtime = "nodejs";
 
@@ -18,5 +19,6 @@ export async function GET(request: Request) {
     ...catalog,
     configuredProviders: Object.keys(userKeys),
     custom: publicCustomAPIConfig(readCustomAPIConfig(userKeys.custom)),
+    vertex: publicVertexConfig(readVertexConfig(userKeys.vertex)),
   }, { headers });
 }

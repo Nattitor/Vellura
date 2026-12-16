@@ -187,7 +187,7 @@ function GenerateWorkspaceInner({
   // Advanced / BYOK engine state (hidden from default view unless active)
   const [isExpertMode, setIsExpertMode] = useState(false);
   const [expertProvider, setExpertProvider] = useState<AIProviderId>("google");
-  const [expertModel, setExpertModel] = useState<string>("gemini-3.1-pro-preview");
+  const [expertModel, setExpertModel] = useState<string>("gemini-4-hydrogen");
   const [temperature, setTemperature] = useState<number>(0.7);
   const [customDirectives, setCustomDirectives] = useState<string>("");
 

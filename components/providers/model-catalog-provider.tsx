@@ -3,12 +3,14 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { AI_MODELS, type AIModelDefinition, type AIProviderId } from "@/utils/ai-models";
 import type { ProviderCatalogStatus } from "@/utils/model-discovery";
+import type { PublicVertexConfig } from "@/utils/vertex-config";
 
 type CatalogValue = {
   models: AIModelDefinition[];
   providerStatus: Partial<Record<AIProviderId, ProviderCatalogStatus>>;
   configuredProviders: string[] | undefined;
   customConfig: { baseURL: string; modelIds: string[] } | null;
+  vertexConfig: PublicVertexConfig | null;
   isRefreshing: boolean;
   error: string | null;
   refresh: (force?: boolean) => Promise<void>;
@@ -19,6 +21,7 @@ const fallback: CatalogValue = {
   providerStatus: {},
   configuredProviders: undefined,
   customConfig: null,
+  vertexConfig: null,
   isRefreshing: false,
   error: null,
   refresh: async () => undefined,
@@ -45,7 +48,13 @@ export function ModelCatalogProvider({ children }: { children: ReactNode }) {
         if (!response.ok) throw new Error("catalog-unavailable");
         const data = await response.json();
         if (!Array.isArray(data.models) || !data.providers || !Array.isArray(data.configuredProviders)) throw new Error("invalid-catalog");
-        setCatalog({ models: data.models, providerStatus: data.providers, configuredProviders: data.configuredProviders, customConfig: data.custom ?? null });
+        setCatalog({
+          models: data.models,
+          providerStatus: data.providers,
+          configuredProviders: data.configuredProviders,
+          customConfig: data.custom ?? null,
+          vertexConfig: data.vertex ?? null,
+        });
         setError(null);
       } catch {
         // Keep the last visible list; consumers translate this stable error code.
