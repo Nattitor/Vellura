@@ -1,4 +1,6 @@
 import { decryptSecret, encryptSecret, isEncryptedEnvelope } from "./crypto";
+import { AI_PROVIDERS } from "./ai-models";
+import { readCustomAPIConfig } from "./custom-api-config";
 
 /**
  * Parses whatever is currently stored in `profiles.byok_key` into a
@@ -15,32 +17,28 @@ import { decryptSecret, encryptSecret, isEncryptedEnvelope } from "./crypto";
  * discarded, so existing users are never locked out. Run
  * `scripts/migrate-byok-encryption.mjs` once to eliminate this case entirely.
  */
-export function parseStoredUserKeys(rawStored: string | null | undefined): Record<string, string> {
+export function parseStoredUserKeys(rawStored: string | null | undefined, strict = false): Record<string, string> {
   if (!rawStored || !rawStored.trim()) return {};
-
-  let plaintext = rawStored;
-  if (isEncryptedEnvelope(rawStored)) {
-    try {
-      plaintext = decryptSecret(rawStored);
-    } catch (err) {
-      console.error("Failed to decrypt stored BYOK keys (wrong BYOK_ENCRYPTION_KEY or corrupted data):", err);
-      return {};
-    }
-  }
-
-  return parsePlaintextKeys(plaintext);
-}
-
-function parsePlaintextKeys(plaintext: string): Record<string, string> {
-  const trimmed = plaintext.trim();
-  if (!trimmed) return {};
   try {
-    if (trimmed.startsWith("{")) {
-      return JSON.parse(trimmed);
+    if (/^v\d+:/.test(rawStored) && !isEncryptedEnvelope(rawStored)) throw new Error("Unreadable encrypted envelope");
+    const plaintext = isEncryptedEnvelope(rawStored) ? decryptSecret(rawStored) : rawStored;
+    const trimmed = plaintext.trim();
+    if (!trimmed) return {};
+    if (!trimmed.startsWith("{")) {
+      if (trimmed.startsWith("[") || trimmed.length > 4096 || /[\x00-\x1f\x7f]/.test(trimmed)) throw new Error("Invalid legacy key");
+      return { google: trimmed };
     }
-    return { google: trimmed };
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid key map");
+    const valid = (provider: string, key: unknown): key is string => Object.hasOwn(AI_PROVIDERS, provider) && typeof key === "string" && key.trim() !== "" &&
+      (provider === "custom" ? readCustomAPIConfig(key) !== null : key.length <= 4096 && !/[\x00-\x1f\x7f]/.test(key));
+    const entries = Object.entries(parsed);
+    if (strict && entries.some(([provider, key]) => !valid(provider, key) && !(Object.hasOwn(AI_PROVIDERS, provider) && typeof key === "string" && !key.trim()))) throw new Error("Invalid stored key entry");
+    return Object.fromEntries(entries.filter(([provider, key]) => valid(provider, key))) as Record<string, string>;
   } catch {
-    return { google: trimmed };
+    // Writes must not silently erase other keys when existing data cannot be read.
+    if (strict) throw new Error("No se pudieron leer las claves guardadas. No se modificó la configuración.");
+    return {};
   }
 }
 

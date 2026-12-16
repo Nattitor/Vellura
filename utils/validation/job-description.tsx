@@ -177,18 +177,21 @@ export function JdFeedbackBox({
   if (analysis.level !== "warn" || analysis.issues.length === 0) return null;
   const language: LanguageType = MESSAGES.too_short[lang] ? lang : "Spanish";
   return (
-    <div className="mt-1.5 flex gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] p-3">
-      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400 mt-0.5" />
+    <div
+      role="status"
+      className="mt-1.5 flex gap-2.5 rounded-lg border border-amber-700/30 bg-amber-500/10 p-3"
+    >
+      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400 mt-0.5" aria-hidden="true" />
       <div className="min-w-0 space-y-1">
-        <p className="text-xs font-semibold text-amber-200">{TITLE[language]}</p>
-        <ul className="space-y-0.5">
+        <p className="text-xs font-semibold text-foreground">{TITLE[language]}</p>
+        <ul className="space-y-0.5 list-disc pl-4">
           {analysis.issues.map((issue) => (
-            <li key={issue} className="text-[11px] leading-relaxed text-amber-200/80">
-              • {MESSAGES[issue][language]}
+            <li key={issue} className="text-xs leading-relaxed text-foreground/90">
+              {MESSAGES[issue][language]}
             </li>
           ))}
         </ul>
-        <p className="text-[11px] text-zinc-400">{NOTE[language]}</p>
+        <p className="text-xs text-muted-foreground">{NOTE[language]}</p>
       </div>
     </div>
   );

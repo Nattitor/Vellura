@@ -1,53 +1,65 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, JetBrains_Mono } from "next/font/google";
+import { Newsreader, Plus_Jakarta_Sans, IBM_Plex_Mono } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
 import { LanguageProvider } from "@/components/providers/language-provider";
+import { ThemeProvider } from "@/components/providers/theme-provider";
 import { resolveInitialLanguage } from "@/utils/i18n/accept-language";
 import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
+import { getCanonicalOrigin } from "@/utils/safe-redirect";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const editorialSerif = Newsreader({
+  variable: "--font-editorial-serif",
+  subsets: ["latin"],
+  style: ["normal", "italic"],
+});
+
+const editorialSans = Plus_Jakarta_Sans({
+  variable: "--font-editorial-sans",
   subsets: ["latin"],
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-jetbrains-mono",
+const editorialMono = IBM_Plex_Mono({
+  variable: "--font-editorial-mono",
   subsets: ["latin"],
+  weight: ["400", "500"],
 });
 
-export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
-  title: "Vellura | The Intelligent Workspace",
-  description: "Generate hyper-personalized, premium executive cover letters and pitches with AI. The intelligent workspace for your career.",
-  openGraph: {
-    title: "Vellura | The Intelligent Workspace",
-    description: "Generate hyper-personalized, premium executive cover letters and pitches with AI.",
-    url: "https://vellura.com",
-    siteName: "Vellura",
-    images: [
-      {
-        url: "/og-image.png",
-        width: 1200,
-        height: 630,
-      },
-    ],
-    locale: "en_US",
-    type: "website",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Vellura | The Intelligent Workspace",
-    description: "Generate hyper-personalized, premium executive cover letters and pitches with AI.",
-  },
-};
+export function generateMetadata(): Metadata {
+  const origin = getCanonicalOrigin();
+  const title = "Vellura — Cover letters grounded in your work";
+  const description =
+    "Draft clear, tailored cover letters directly from your stored resume and target role, edit on archival paper, and export clean PDFs.";
+
+  return {
+    metadataBase: new URL(origin),
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      url: origin,
+      siteName: "Vellura",
+      locale: "en_US",
+      type: "website",
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      description,
+    },
+  };
+}
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#09090B",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F6F3EC" },
+    { media: "(prefers-color-scheme: dark)", color: "#141311" },
+  ],
 };
 
 export default async function RootLayout({
@@ -58,9 +70,6 @@ export default async function RootLayout({
   const cookieStore = await cookies();
   const headerList = await headers();
 
-  // 1. The user's previously chosen UI language (cookie) wins, if present.
-  // 2. Otherwise, detect from the browser's Accept-Language header.
-  // 3. Otherwise, default to English.
   const cookieLang = cookieStore.get("vellura_ui_language")?.value;
   const initialLang = resolveInitialLanguage(
     headerList.get("accept-language"),
@@ -72,13 +81,16 @@ export default async function RootLayout({
   return (
     <html
       lang={htmlLang}
-      className={`${geistSans.variable} ${jetbrainsMono.variable} h-full antialiased dark`}
+      suppressHydrationWarning
+      className={`${editorialSerif.variable} ${editorialSans.variable} ${editorialMono.variable} h-full`}
     >
       <body className="min-h-full flex flex-col">
-        <LanguageProvider initialLanguage={initialLang} initialOutputLanguage={cookieOutput}>
-          {children}
-          <Toaster />
-        </LanguageProvider>
+        <ThemeProvider>
+          <LanguageProvider initialLanguage={initialLang} initialOutputLanguage={cookieOutput}>
+            {children}
+            <Toaster />
+          </LanguageProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

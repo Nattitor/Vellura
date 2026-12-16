@@ -1,23 +1,23 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { updateUserPassword } from "@/app/actions/auth";
+import { useRouter } from "next/navigation";
+import { updateUserPassword, deleteOwnAccount } from "@/app/actions/auth";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { 
-  ShieldCheck, 
-  KeyRound, 
-  Mail, 
-  CheckCircle2, 
-  Loader2, 
-  Eye, 
-  EyeOff, 
-  Lock,
-  Sparkles
-} from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { KeyRound, CheckCircle2, Loader2, Eye, EyeOff, Lock, Trash2 } from "lucide-react";
 import { useLanguage } from "@/components/providers/language-provider";
 import { translateAuthError } from "@/utils/i18n/auth-errors";
+import { getAccountCopy } from "@/utils/i18n/account-copy";
 import { toast } from "sonner";
 
 interface AuthDetails {
@@ -27,7 +27,9 @@ interface AuthDetails {
 }
 
 export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails | null }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const accountCopy = getAccountCopy(language);
+  const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -35,17 +37,21 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
   const [hasPasswordLocal, setHasPasswordLocal] = useState(authDetails?.hasPassword ?? false);
   const [error, setError] = useState<string | null>(null);
 
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [confirmWord, setConfirmWord] = useState("");
+  const [isDeletingAccount, startDeleteAccount] = useTransition();
+
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError(null);
 
     if (newPassword.length < 6) {
-      setError(t.settings.securityPasswordLength || "La contraseña debe tener al menos 6 caracteres.");
+      setError(t.settings.securityPasswordLength);
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError(t.settings.securityPasswordMismatch || "Las contraseñas no coinciden.");
+      setError(t.settings.securityPasswordMismatch);
       return;
     }
 
@@ -58,175 +64,256 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
       if (result.error) {
         const msg = translateAuthError(t.auth, result.error);
         setError(msg);
-        toast.error(`Error: ${msg}`);
+        toast.error(msg);
       } else {
         setHasPasswordLocal(true);
         setNewPassword("");
         setConfirmPassword("");
-        toast.success(t.settings.securityPasswordSuccess || "Contraseña establecida con éxito. Ahora puedes iniciar sesión con tu correo y contraseña.");
+        toast.success(t.settings.securityPasswordSuccess);
+      }
+    });
+  };
+
+  const requiredWord = t.settings.deleteAccountConfirmWord;
+
+  const handleDeleteAccount = () => {
+    if (confirmWord.trim().toUpperCase() !== requiredWord.toUpperCase()) return;
+    startDeleteAccount(async () => {
+      try {
+        const res = await deleteOwnAccount();
+        if (res?.accountDeleted !== true) {
+          toast.error(res?.error === "NOT_SIGNED_IN" ? accountCopy.notSignedIn : accountCopy.deletionFailed);
+          return;
+        }
+        setShowDeleteDialog(false);
+        toast.success(t.settings.deleteAccountSuccess);
+        router.push("/login");
+      } catch {
+        toast.error(accountCopy.deletionFailed);
       }
     });
   };
 
   return (
-    <div className="w-full ethereal-panel p-6 md:p-8 rounded-xl flex flex-col space-y-6 relative overflow-hidden group">
-      {/* Glow Effect */}
-      <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-amethyst-glow/5 rounded-full blur-3xl pointer-events-none group-hover:bg-amethyst-glow/10 transition-colors duration-1000" />
-
-      {/* Header */}
-      <div className="flex flex-col space-y-2 relative z-10">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-amethyst-glow/10 border border-amethyst-glow/20 flex items-center justify-center">
-            <ShieldCheck className="w-4 h-4 text-amethyst-glow" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-white leading-tight">
-              {t.settings.securityTitle || "Seguridad y Acceso"}
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              {t.settings.securitySubtitle || "Gestiona tu contraseña y los métodos de autenticación vinculados a tu cuenta."}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Account Info & Badges */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 relative z-10">
-        {/* Email Address */}
-        <div className="p-3.5 rounded-lg bg-zinc-900/40 border border-white/5 flex items-center gap-3">
-          <Mail className="w-4 h-4 text-zinc-400 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] text-zinc-500 uppercase tracking-wider font-semibold">
-              {t.settings.securityEmailLabel || "Correo Principal"}
-            </div>
-            <div className="text-xs font-mono text-zinc-200 truncate mt-0.5">
-              {authDetails?.email || "usuario@ejemplo.com"}
-            </div>
-          </div>
-        </div>
-
-        {/* Linked Authentication Methods */}
-        <div className="p-3.5 rounded-lg bg-zinc-900/40 border border-white/5 flex flex-col justify-center">
-          <div className="text-[10px] text-zinc-500 uppercase tracking-wider font-semibold mb-1.5">
-            {t.settings.securityMethodsLabel || "Métodos Conectados"}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {authDetails?.hasGoogle && (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-950/40 border border-emerald-500/30 text-emerald-300">
-                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                Google
-              </span>
-            )}
-            <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium ${
-              hasPasswordLocal 
-                ? "bg-cyan-950/40 border border-cyan-500/30 text-cyan-300"
-                : "bg-zinc-800/60 border border-white/10 text-zinc-400"
-            }`}>
-              {hasPasswordLocal ? (
-                <>
-                  <CheckCircle2 className="w-3 h-3 text-cyan-400" />
-                  {t.settings.securityPasswordActive || "Contraseña Activa"}
-                </>
-              ) : (
-                <>
-                  <Lock className="w-3 h-3 text-zinc-500" />
-                  {t.settings.securityNoPassword || "Sin Contraseña"}
-                </>
-              )}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <div className="h-px bg-white/5 relative z-10" />
-
-      {/* Password Management Form */}
-      <form onSubmit={handleSubmit} className="flex flex-col space-y-4 relative z-10">
-        <div className="flex flex-col space-y-1">
-          <h3 className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-            <KeyRound className="w-3.5 h-3.5 text-amethyst-glow" />
-            {hasPasswordLocal 
-              ? (t.settings.securityChangePasswordTitle || "Cambiar Contraseña")
-              : (t.settings.securitySetPasswordTitle || "Establecer Contraseña")}
-          </h3>
-          <p className="text-[11px] text-zinc-400 leading-relaxed">
-            {t.settings.securityPasswordExplanation || "Si iniciaste sesión con Google, definir una contraseña te permitirá ingresar con tu correo y contraseña o con Google al mismo perfil e historial."}
+    <div className="space-y-10">
+      <div className="w-full flex flex-col space-y-6">
+        <div className="space-y-1">
+          <h2 className="font-serif text-2xl font-normal tracking-[-0.015em] text-foreground leading-tight">
+            {t.settings.securityTitle}
+          </h2>
+          <p className="text-xs text-muted-foreground text-pretty">
+            {t.settings.securitySubtitle}
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          {/* New Password */}
-          <div className="flex flex-col space-y-1.5">
-            <Label htmlFor="newPassword" className="text-xs text-zinc-300">
-              {t.settings.securityNewPasswordLabel || "Nueva Contraseña"}
-            </Label>
-            <div className="relative">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-b border-border py-5">
+          <div className="space-y-1 min-w-0">
+            <dt className="text-xs font-medium text-muted-foreground">
+              {t.settings.securityEmailLabel}
+            </dt>
+            <dd className="text-sm font-mono text-foreground truncate">
+              {authDetails?.email || "user@example.com"}
+            </dd>
+          </div>
+
+          <div className="space-y-1.5">
+            <dt className="text-xs font-medium text-muted-foreground">
+              {t.settings.securityMethodsLabel}
+            </dt>
+            <dd className="flex flex-wrap items-center gap-2">
+              {authDetails?.hasGoogle && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 border border-emerald-700/25 text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Google</span>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-secondary border border-border text-secondary-foreground">
+                {hasPasswordLocal ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+                )}
+                <span>
+                  {hasPasswordLocal
+                    ? t.settings.securityPasswordActive
+                    : t.settings.securityNoPassword}
+                </span>
+              </span>
+            </dd>
+          </div>
+        </dl>
+
+        <form onSubmit={handleSubmit} className="flex flex-col space-y-5">
+          <div className="space-y-1">
+            <h3 className="font-serif text-lg font-normal text-foreground">
+              {hasPasswordLocal
+                ? t.settings.securityChangePasswordTitle
+                : t.settings.securitySetPasswordTitle}
+            </h3>
+            <p className="text-xs text-muted-foreground leading-relaxed text-pretty">
+              {t.settings.securityPasswordExplanation}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="flex flex-col space-y-1.5">
+              <Label htmlFor="newPassword" className="text-xs font-medium text-foreground">
+                {t.settings.securityNewPasswordLabel}
+              </Label>
+              <div className="relative">
+                <Input
+                  id="newPassword"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="••••••••"
+                  minLength={6}
+                  required
+                  className="text-base sm:text-sm h-11 pr-11 bg-card"
+                  disabled={isPending}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? t.auth.hidePassword : t.auth.showPassword}
+                  aria-pressed={showPassword}
+                  aria-controls="newPassword"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors touch-target flex items-center justify-center cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col space-y-1.5">
+              <Label htmlFor="confirmPassword" className="text-xs font-medium text-foreground">
+                {t.settings.securityConfirmPasswordLabel}
+              </Label>
               <Input
-                id="newPassword"
+                id="confirmPassword"
                 type={showPassword ? "text" : "password"}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
+                minLength={6}
                 required
-                className="bg-zinc-900/50 border-white/10 text-white text-base sm:text-xs h-12 sm:h-9 pr-11 focus-visible:ring-amethyst-glow"
+                className="text-base sm:text-sm h-11 bg-card"
                 disabled={isPending}
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 transition-colors touch-target flex items-center justify-center"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
             </div>
           </div>
 
-          {/* Confirm Password */}
-          <div className="flex flex-col space-y-1.5">
-            <Label htmlFor="confirmPassword" className="text-xs text-zinc-300">
-              {t.settings.securityConfirmPasswordLabel || "Confirmar Contraseña"}
+          {error && (
+            <div
+              role="alert"
+              className="text-xs sm:text-sm text-destructive-text bg-destructive/10 border border-destructive/25 px-3 py-2.5 rounded-lg"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="flex justify-end pt-1">
+            <Button
+              type="submit"
+              disabled={isPending || !newPassword || !confirmPassword}
+              className="text-sm font-medium min-h-11 px-5 cursor-pointer flex items-center justify-center gap-2 w-full sm:w-auto"
+            >
+              {isPending ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {isPending
+                  ? t.settings.saving
+                  : hasPasswordLocal
+                    ? t.settings.securityUpdatePasswordBtn
+                    : t.settings.securitySetPasswordBtn}
+              </span>
+            </Button>
+          </div>
+        </form>
+      </div>
+
+      {/* Self-service Account & Data Deletion */}
+      <div className="w-full border-t border-destructive/30 pt-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div className="space-y-1">
+          <h3 className="font-serif text-lg font-normal text-foreground">
+            {t.settings.deleteAccountTitle}
+          </h3>
+          <p className="text-xs text-muted-foreground max-w-lg text-pretty">
+            {t.settings.deleteAccountDesc}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            setConfirmWord("");
+            setShowDeleteDialog(true);
+          }}
+          className="min-h-11 px-4 text-xs font-semibold text-destructive-text border-destructive/40 bg-card hover:bg-destructive/10 shrink-0 cursor-pointer"
+        >
+          <Trash2 className="w-4 h-4 mr-1.5" aria-hidden="true" />
+          <span>{t.settings.deleteAccountBtn}</span>
+        </Button>
+      </div>
+
+      <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:max-w-md p-6 rounded-xl">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="font-serif text-xl font-semibold text-foreground">
+              {t.settings.deleteAccountConfirmTitle}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground leading-relaxed text-pretty">
+              {t.settings.deleteAccountConfirmDesc}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="delete-confirm-word" className="text-xs font-medium text-foreground">
+              {requiredWord}
             </Label>
             <Input
-              id="confirmPassword"
-              type={showPassword ? "text" : "password"}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="••••••••"
-              required
-              className="bg-zinc-900/50 border-white/10 text-white text-base sm:text-xs h-12 sm:h-9 focus-visible:ring-amethyst-glow"
-              disabled={isPending}
+              id="delete-confirm-word"
+              value={confirmWord}
+              onChange={(e) => setConfirmWord(e.target.value)}
+              placeholder={requiredWord}
+              className="h-11 text-base sm:text-sm font-mono"
+              disabled={isDeletingAccount}
             />
           </div>
-        </div>
 
-        {error && (
-          <div className="text-xs text-red-400 bg-red-950/30 border border-red-500/20 px-3 py-2 rounded-lg">
-            {error}
-          </div>
-        )}
-
-        <div className="flex justify-end pt-1">
-          <Button
-            type="submit"
-            disabled={isPending || !newPassword || !confirmPassword}
-            className="bg-amethyst-glow hover:bg-amethyst-glow/90 text-white text-xs font-semibold h-11 sm:h-9 px-4 rounded-lg cursor-pointer transition-all shadow-[0_0_15px_rgba(168,85,247,0.2)] disabled:opacity-50 flex items-center justify-center gap-1.5 w-full sm:w-auto"
-          >
-            {isPending ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {isPending 
-                ? (t.settings.saving || "Guardando...")
-                : hasPasswordLocal
-                  ? (t.settings.securityUpdatePasswordBtn || "Actualizar Contraseña")
-                  : (t.settings.securitySetPasswordBtn || "Establecer Contraseña")}
-            </span>
-          </Button>
-        </div>
-      </form>
+          <DialogFooter className="flex flex-row gap-2 pt-2 sm:justify-end bg-transparent border-0 p-0 m-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowDeleteDialog(false)}
+              disabled={isDeletingAccount}
+              className="flex-1 min-h-11 text-xs cursor-pointer"
+            >
+              {t.history.cancelDeleteBtn}
+            </Button>
+            <Button
+              type="button"
+              onClick={handleDeleteAccount}
+              disabled={
+                isDeletingAccount ||
+                confirmWord.trim().toUpperCase() !== requiredWord.toUpperCase()
+              }
+              className="flex-1 min-h-11 bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold cursor-pointer"
+            >
+              {isDeletingAccount ? t.history.deletingBtn : t.settings.deleteAccountBtn}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

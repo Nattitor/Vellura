@@ -89,6 +89,8 @@ DEEPSEEK_API_KEY=sk-...
 
 In **Supabase Dashboard → SQL Editor**, run `supabase/schema.sql` (tables, RLS policies, atomic quota RPC, profile-creation trigger), then `supabase/migration_updated_at.sql`.
 
+The generation endpoint requires `consume_limit_and_save_document`. A missing or rejected RPC is never retried as separate quota/document writes. A successful stream completion is sent only after the RPC confirms the save. Disconnection before generation completes cancels the provider without saving partial output; an atomic save already in flight is allowed to finish.
+
 ### 5. Run the development server
 
 ```bash
@@ -107,12 +109,27 @@ npm run dev
 
 ---
 
+## 🧪 Local Logic Checks
+
+Use Node.js 22.18+ (tested on Node 24) for native TypeScript stripping in the test runner:
+
+```bash
+npm test
+npx --no-install tsc --noEmit
+npm run build
+```
+
+The tests use synthetic Web Streams, a fake persistence client, and the installed AI SDK's mock language models. They do not call external AI providers or write to Supabase; `npm test` needs no credentials. Coverage includes request validation, provider fallback, SDK error events, cancellation, connection timeouts, backpressure, and waiting for atomic persistence before successful completion.
+
+---
+
 ## 🔐 Security Notes
 
 *   **BYOK keys** are encrypted at rest with **AES-256-GCM** using a key derived from `BYOK_ENCRYPTION_KEY`, in a versioned envelope (`v1:<iv>:<authTag>:<ciphertext>`) so future rotation is possible.
 *   **Client payloads** never receive real BYOK key values — only the list of configured providers.
 *   **Expert Mode** is restricted to the `AI_MODELS` catalog: paid providers never use system keys, only the user's own.
-*   **Quota persistence** is atomic via Postgres RPC — no over-consume race conditions.
+*   **Quota persistence** is atomic within the generation endpoint's Postgres RPC; failed transactions are not retried as separate writes.
+*   **Database hardening still required:** the bundled schema's profile UPDATE policy is row-scoped, not column-scoped, and the RPC accepts a caller-provided BYOK exemption flag. With Supabase's usual authenticated grants, direct database calls can bypass quota accounting. Restrict quota-column writes and put exemptions behind a server-only trust boundary before public deployment. Live database grants/policies have not been verified by the local test suite.
 
 ---
 

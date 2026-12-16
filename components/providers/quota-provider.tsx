@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect } from "react";
+import { DEFAULT_DAILY_LIMIT } from "@/utils/limits";
 
 interface QuotaContextType {
   dailyLimit: number;
@@ -10,12 +11,9 @@ interface QuotaContextType {
 }
 
 const QuotaContext = createContext<QuotaContextType | undefined>(undefined);
-
-const DEFAULT_DAILY_LIMIT = 5;
 const ONE_MINUTE_MS = 60_000;
 
 function getUtcDayKey(): string {
-  // Returns "YYYY-MM-DD" in UTC. Used as a stable key for detecting day rollover.
   return new Date().toISOString().slice(0, 10);
 }
 
@@ -27,26 +25,27 @@ export function QuotaProvider({
   children: React.ReactNode;
 }) {
   const [dailyLimit, setDailyLimit] = useState(initialLimit);
+  const [prevInitialLimit, setPrevInitialLimit] = useState(initialLimit);
 
-  useEffect(() => {
+  // Sync server-provided quota changes without a cascading useEffect.
+  if (prevInitialLimit !== initialLimit) {
+    setPrevInitialLimit(initialLimit);
     setDailyLimit(initialLimit);
-  }, [initialLimit]);
+  }
 
-  // Detect UTC midnight rollover while the page is open. When the day changes,
-  // reset the local counter to the server-provided initialLimit (which is the
-  // canonical value; the server already resets the DB row to DEFAULT_DAILY_LIMIT
-  // at midnight UTC via the getEffectiveDailyLimit() logic in the cascade entry).
+  // Detect UTC midnight rollover while the page is open. Always reset to
+  // DEFAULT_DAILY_LIMIT (5), never a stale initialLimit from before midnight.
   useEffect(() => {
     let lastDay = getUtcDayKey();
     const interval = setInterval(() => {
       const currentDay = getUtcDayKey();
       if (currentDay !== lastDay) {
         lastDay = currentDay;
-        setDailyLimit(initialLimit);
+        setDailyLimit(DEFAULT_DAILY_LIMIT);
       }
     }, ONE_MINUTE_MS);
     return () => clearInterval(interval);
-  }, [initialLimit]);
+  }, []);
 
   const decrementLimit = () => {
     setDailyLimit((prev) => Math.max(0, prev - 1));

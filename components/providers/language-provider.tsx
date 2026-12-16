@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { dictionaries, LanguageType } from "@/utils/i18n/dictionaries";
 import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 
 type LanguageContextType = {
   language: LanguageType;
@@ -10,42 +11,37 @@ type LanguageContextType = {
   outputLanguage: string;
   setOutputLanguage: (lang: string) => void;
   t: typeof dictionaries["English"];
-  mounted: boolean;
 };
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
-export function LanguageProvider({ 
+export function LanguageProvider({
   children,
   initialLanguage = "Spanish",
-  initialOutputLanguage = "Spanish"
-}: { 
-  children: React.ReactNode,
-  initialLanguage?: LanguageType,
-  initialOutputLanguage?: string
+  initialOutputLanguage = "Spanish",
+}: {
+  children: React.ReactNode;
+  initialLanguage?: LanguageType;
+  initialOutputLanguage?: string;
 }) {
   const [language, setLanguageState] = useState<LanguageType>(initialLanguage);
-  const [outputLanguage, setOutputLanguageState] = useState<string>(initialOutputLanguage);
-  const [mounted, setMounted] = useState(false);
+  const [outputLanguage, setOutputLanguageState] = useState<string>(() =>
+    normalizeOutputLanguage(initialOutputLanguage, initialLanguage)
+  );
+  const [prevInitialLang, setPrevInitialLang] = useState<LanguageType>(initialLanguage);
+  const [prevInitialOutputLang, setPrevInitialOutputLang] = useState<string>(initialOutputLanguage);
 
-  useEffect(() => {
-    setMounted(true);
-    const savedUi = localStorage.getItem("vellura_ui_language") as LanguageType;
-    if (savedUi && dictionaries[savedUi] && savedUi !== language) {
-      setLanguageState(savedUi);
-      document.cookie = `vellura_ui_language=${savedUi}; path=/; max-age=31536000; SameSite=Lax`;
-    }
-    const savedOutput = localStorage.getItem("vellura_output_language");
-    if (savedOutput && savedOutput !== outputLanguage) {
-      setOutputLanguageState(savedOutput);
-      document.cookie = `vellura_output_language=${savedOutput}; path=/; max-age=31536000; SameSite=Lax`;
-    }
-  }, []);
+  if (prevInitialLang !== initialLanguage) {
+    setPrevInitialLang(initialLanguage);
+    setLanguageState(initialLanguage);
+  }
 
-  // Keep the <html lang="..."> attribute in sync with the active UI language
-  // so screen readers and browser translation prompts see the correct locale
-  // even after a client-side language switch (the server-rendered value only
-  // applies on the initial page load).
+  if (prevInitialOutputLang !== initialOutputLanguage) {
+    setPrevInitialOutputLang(initialOutputLanguage);
+    setOutputLanguageState(normalizeOutputLanguage(initialOutputLanguage, initialLanguage));
+  }
+
+  // Keep <html lang="..."> synced with the active UI language.
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.documentElement.lang = languageTypeToBcp47(language);
@@ -60,17 +56,18 @@ export function LanguageProvider({
   };
 
   const setOutputLanguage = (lang: string) => {
-    setOutputLanguageState(lang);
+    const normalized = normalizeOutputLanguage(lang, language);
+    setOutputLanguageState(normalized);
     try {
-      localStorage.setItem("vellura_output_language", lang);
-      document.cookie = `vellura_output_language=${lang}; path=/; max-age=31536000; SameSite=Lax`;
+      localStorage.setItem("vellura_output_language", normalized);
+      document.cookie = `vellura_output_language=${normalized}; path=/; max-age=31536000; SameSite=Lax`;
     } catch {}
   };
 
   const t = dictionaries[language] || dictionaries["Spanish"] || dictionaries["English"];
 
   return (
-    <LanguageContext.Provider value={{ language, setLanguage, outputLanguage, setOutputLanguage, t, mounted }}>
+    <LanguageContext.Provider value={{ language, setLanguage, outputLanguage, setOutputLanguage, t }}>
       {children}
     </LanguageContext.Provider>
   );

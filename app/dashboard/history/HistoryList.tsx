@@ -1,34 +1,36 @@
 "use client";
 
 import { useState, useMemo, useTransition } from "react";
-import ReactMarkdown from "react-markdown";
-import { 
-  Copy, 
-  Check, 
-  Download, 
-  FileText, 
-  ChevronRight, 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  FileText,
+  ChevronRight,
   ChevronLeft,
-  Briefcase, 
-  Search, 
-  X, 
-  Trash2, 
-  Sparkles, 
-  Brain, 
-  Clock, 
-  Calendar,
-  Layers,
-  ChevronDown,
-  History
+  Search,
+  X,
+  Trash2,
+  RotateCcw,
+  Copy,
+  Check,
+  Download,
 } from "lucide-react";
-import { format } from "date-fns";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useLanguage } from "@/components/providers/language-provider";
-import { extractCompanyAndRole } from "@/utils/extract-company";
+import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
+import { extractCompanyAndRole, stripMetadataComments } from "@/utils/extract-company";
 import { getModelDisplayInfo as getModelInfo } from "@/utils/model-display";
-import { deleteDocument } from "@/app/actions/documents";
+import { deleteDocument, saveDocumentRevision } from "@/app/actions/documents";
 import { exportDocumentToPDF } from "@/lib/pdf";
+import { LetterSheet } from "@/components/dashboard/LetterSheet";
+import { DocumentRevisionControls } from "@/components/dashboard/DocumentRevisionControls";
+import { getDocumentCopy } from "@/utils/i18n/document-copy";
+import {
+  buildOfferWorkspaceHref,
+  getWorkspaceSessionStorage,
+  prepareReusedOfferDraft,
+} from "@/utils/workspace-draft";
 import {
   Dialog,
   DialogContent,
@@ -40,6 +42,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+const EXPLICIT_ROLE_RE = /(?:^|[.\n\r|;])\s*(?:Puesto|Role|Position|Cargo|Poste)\s*:\s*([^.\n\r|;]{2,60})/i;
+
 type Document = {
   id: string;
   user_id: string;
@@ -48,144 +52,227 @@ type Document = {
   generated_content: string;
   ai_model_used: string;
   created_at: string;
+  revision?: number;
+  output_language?: string | null;
 };
 
-export default function HistoryList({ initialDocuments }: { initialDocuments: Document[] }) {
-  const { t } = useLanguage();
+function splitEditorialTitle(title: string): { lead: string; accent: string } {
+  const trimmed = title.trim();
+  const lastSpace = trimmed.lastIndexOf(" ");
+  if (lastSpace <= 0) return { lead: trimmed, accent: "" };
+  return {
+    lead: trimmed.slice(0, lastSpace),
+    accent: trimmed.slice(lastSpace + 1),
+  };
+}
+
+function getCompanyAndRole(doc: Document): {
+  company: string;
+  role: string | null;
+} {
+  const explicitCompany =
+    doc.company_name && doc.company_name !== "Not Specified"
+      ? doc.company_name.trim()
+      : "";
+
+  if (explicitCompany.includes("•")) {
+    const [left, right] = explicitCompany.split("•").map((part) => part.trim());
+    return {
+      company: left || explicitCompany,
+      role: right && right.toLowerCase() !== "cover letter" ? right : null,
+    };
+  }
+
+  const extracted = extractCompanyAndRole(doc.job_description, doc.generated_content);
+  let company = explicitCompany;
+  let role: string | null = null;
+
+  if (extracted.includes("•")) {
+    const [left, right] = extracted.split("•").map((part) => part.trim());
+    if (!company && left) company = left;
+    if (right && right.toLowerCase() !== "cover letter") {
+      role = right;
+    }
+  } else if (!company) {
+    company = extracted;
+  }
+
+  if (!role && doc.job_description) {
+    const match = EXPLICIT_ROLE_RE.exec(doc.job_description);
+    if (match?.[1]) {
+      const candidate = match[1].trim();
+      if (candidate.toLowerCase() !== company.toLowerCase()) {
+        role = candidate;
+      }
+    }
+  }
+
+  if (role && role.toLowerCase() === company.toLowerCase()) {
+    role = null;
+  }
+
+  return {
+    company: company || extracted,
+    role,
+  };
+}
+
+function HistoryHeader({
+  title,
+  subtitle,
+  count,
+  countLabel,
+}: {
+  title: string;
+  subtitle: string;
+  count?: number;
+  countLabel?: string;
+}) {
+  const { lead, accent } = splitEditorialTitle(title);
+
+  return (
+    <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border pb-6">
+      <div className="min-w-0">
+        <h1 className="font-serif text-[40px] md:text-[48px] font-normal leading-[1.06] tracking-[-0.025em] text-foreground text-balance break-words">
+          {lead}
+          {accent ? (
+            <>
+              {" "}
+              <em className="italic font-normal text-primary">{accent}</em>
+            </>
+          ) : null}
+        </h1>
+        <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-muted-foreground text-pretty">
+          {subtitle}
+        </p>
+      </div>
+      {typeof count === "number" && count > 0 && countLabel ? (
+        <p className="text-xs font-medium text-muted-foreground tabular-nums shrink-0">
+          {count} · {countLabel}
+        </p>
+      ) : null}
+    </header>
+  );
+}
+
+export default function HistoryList({
+  initialDocuments,
+  draftScope,
+  workspaceHref = "/dashboard",
+}: {
+  initialDocuments: Document[];
+  draftScope?: string;
+  workspaceHref?: string;
+}) {
+  const router = useRouter();
+  const { t, language } = useLanguage();
+  const documentCopy = getDocumentCopy(language);
+  const locale = languageTypeToBcp47(language);
+
   const [documents, setDocuments] = useState<Document[]>(initialDocuments || []);
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedProviderFilter, setSelectedProviderFilter] = useState<string>("all");
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(6);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  
-  // Feedback states
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  
-  // Deletion modal state
   const [docToDelete, setDocToDelete] = useState<Document | null>(null);
   const [isDeleting, startDeleteTransition] = useTransition();
 
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        dateStyle: "medium",
+      }),
+    [locale]
+  );
 
+  const getDisplayTitle = (doc: Document) =>
+    doc.company_name && doc.company_name !== "Not Specified"
+      ? doc.company_name
+      : extractCompanyAndRole(doc.job_description, doc.generated_content);
 
-  // Executive Stats Calculation
-  const stats = useMemo(() => {
-    const total = documents.length;
-    if (total === 0) return { total: 0, topModel: "—", lastDate: t.history.never || "Never" };
-
-    const modelFrequency: Record<string, number> = {};
-    documents.forEach((d) => {
-      const { label } = getModelInfo(d.ai_model_used);
-      modelFrequency[label] = (modelFrequency[label] || 0) + 1;
-    });
-
-    let topModel = "—";
-    let maxCount = 0;
-    Object.entries(modelFrequency).forEach(([m, count]) => {
-      if (count > maxCount) {
-        maxCount = count;
-        topModel = m;
-      }
-    });
-
-    const lastDate = documents[0] ? format(new Date(documents[0].created_at), "MMM d, yyyy") : "—";
-    return { total, topModel, lastDate };
-  }, [documents, t.history.never]);
-
-  // Provider Filter Counts
-  const providerCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: documents.length };
-    documents.forEach((d) => {
-      const { provider } = getModelInfo(d.ai_model_used);
-      counts[provider] = (counts[provider] || 0) + 1;
-    });
-    return counts;
-  }, [documents]);
-
-  // Filtered documents by Search Query and Provider Filter
   const filteredDocuments = useMemo(() => {
+    const query = searchQuery.toLowerCase().trim();
+    if (!query) return documents;
+
     return documents.filter((doc) => {
-      const { provider, label } = getModelInfo(doc.ai_model_used);
-      
-      // Provider filter check
-      if (selectedProviderFilter !== "all" && provider !== selectedProviderFilter) {
-        return false;
-      }
-
-      // Search query check
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase().trim();
-        const displayTitle = (doc.company_name && doc.company_name !== "Not Specified")
-          ? doc.company_name.toLowerCase()
-          : extractCompanyAndRole(doc.job_description, doc.generated_content).toLowerCase();
-        const cleanContent = doc.generated_content.toLowerCase();
-        const jobDesc = doc.job_description.toLowerCase();
-        const model = label.toLowerCase();
-
-        return (
-          displayTitle.includes(query) ||
-          cleanContent.includes(query) ||
-          jobDesc.includes(query) ||
-          model.includes(query)
-        );
-      }
-
-      return true;
+      const displayTitle = (
+        doc.company_name && doc.company_name !== "Not Specified"
+          ? doc.company_name
+          : extractCompanyAndRole(doc.job_description, doc.generated_content)
+      ).toLowerCase();
+      return (
+        displayTitle.includes(query) ||
+        doc.generated_content.toLowerCase().includes(query) ||
+        doc.job_description.toLowerCase().includes(query)
+      );
     });
-  }, [documents, searchQuery, selectedProviderFilter]);
+  }, [documents, searchQuery]);
 
-  // Pagination Math
   const totalPages = Math.max(1, Math.ceil(filteredDocuments.length / pageSize));
   const paginatedDocuments = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredDocuments.slice(start, start + pageSize);
   }, [filteredDocuments, currentPage, pageSize]);
 
-  // Reset page when filters change
   const handleSearchChange = (val: string) => {
     setSearchQuery(val);
-    setCurrentPage(1);
-  };
-
-  const handleProviderFilterChange = (provider: string) => {
-    setSelectedProviderFilter(provider);
     setCurrentPage(1);
   };
 
   const handlePageChange = (page: number) => {
     if (page < 1 || page > totalPages) return;
     setCurrentPage(page);
-    // Smoothly scroll container into view
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({
+      top: 0,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
   };
 
-  // Copy Action
-  const handleCopy = (content: string, id: string) => {
-    const cleanContent = content.replace(/<!--[\s\S]*?-->/g, "").trim();
-    navigator.clipboard.writeText(cleanContent);
-    setCopiedId(id);
-    toast.success(t.workspace.copied || "Copied to clipboard!");
-    setTimeout(() => setCopiedId(null), 2000);
-  };
-
-  // PDF Export Action
-  const handleDownloadPDF = async (content: string, id: string) => {
+  const handleCopy = async (content: string, id: string) => {
+    const cleanContent = stripMetadataComments(content).trim();
     try {
-      setDownloadingId(id);
+      await navigator.clipboard.writeText(cleanContent);
+      setCopiedId(id);
+      toast.success(t.history.copiedBtn);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      toast.error(t.workspace.copyError);
+    }
+  };
+
+  const handleDownloadPDF = async (doc: Document) => {
+    try {
+      setDownloadingId(doc.id);
       await exportDocumentToPDF({
-        content,
-        fileName: `vellura-cover-letter-${id.slice(0, 6)}.pdf`,
+        content: doc.generated_content,
+        targetName: getDisplayTitle(doc),
       });
-      toast.success("PDF exported successfully!");
-    } catch (error) {
-      toast.error("Failed to generate PDF");
+      toast.success(documentCopy.pdfSuccess);
+    } catch {
+      toast.error(documentCopy.pdfError);
     } finally {
       setDownloadingId(null);
     }
   };
 
-  // Delete Action
+  const handleReuseInWorkspace = (doc: Document) => {
+    const scope = draftScope || doc.user_id;
+    const result = prepareReusedOfferDraft(getWorkspaceSessionStorage(), {
+      draftScope: scope,
+      offerId: doc.id,
+      jobDescription: doc.job_description,
+    });
+    if (!result.ok) {
+      toast.error(t.history.reuseStorageError);
+      return;
+    }
+    toast.success(t.history.reusedNotice);
+    router.push(buildOfferWorkspaceHref(workspaceHref, result.offerId));
+  };
+
   const handleDeleteConfirm = () => {
     if (!docToDelete) return;
     const targetId = docToDelete.id;
@@ -193,405 +280,383 @@ export default function HistoryList({ initialDocuments }: { initialDocuments: Do
     startDeleteTransition(async () => {
       const res = await deleteDocument(targetId);
       if (res?.error) {
-        toast.error(t.history.deleteError || "Failed to delete document");
+        toast.error(t.history.deleteError);
       } else {
         setDocuments((prev) => prev.filter((d) => d.id !== targetId));
         if (expandedId === targetId) setExpandedId(null);
-        toast.success(t.history.deleteSuccess || "Document deleted successfully.");
+        toast.success(t.history.deleteSuccess);
       }
       setDocToDelete(null);
     });
   };
 
-  // Word count helper
   const getDocWordCount = (text: string) => {
-    const clean = text.replace(/<!--[\s\S]*?-->/g, "").trim();
+    const clean = stripMetadataComments(text).trim();
     return clean ? clean.split(/\s+/).length : 0;
   };
 
   if (!documents || documents.length === 0) {
     return (
-      <div className="w-full space-y-8 animate-in fade-in duration-300">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white mb-2 flex items-center gap-3">
-            <History className="w-7 h-7 sm:w-8 sm:h-8 text-cyan-400" />
-            {t.history.title}
-          </h1>
-          <p className="text-zinc-400 text-sm">{t.history.subtitle}</p>
-        </div>
+      <div className="w-full max-w-6xl mx-auto min-w-0 space-y-8">
+        <HistoryHeader title={t.history.title} subtitle={t.history.subtitle} />
 
-        <div className="flex flex-col items-center justify-center p-8 sm:p-16 ethereal-panel rounded-2xl border border-white/10 relative overflow-hidden group shadow-2xl">
-          <div className="absolute top-0 right-0 -mr-16 -mt-16 w-64 h-64 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="relative group-hover:scale-105 transition-transform duration-500">
-            <div className="absolute inset-0 bg-cyan-500/20 blur-xl rounded-full" />
-            <div className="w-24 h-24 rounded-3xl bg-zinc-900/90 border border-white/15 flex items-center justify-center backdrop-blur-sm relative z-10 rotate-3 transition-transform shadow-xl">
-              <FileText className="w-10 h-10 text-cyan-400 group-hover:text-cyan-300 transition-colors" />
-            </div>
-          </div>
-          <h3 className="text-xl sm:text-2xl font-semibold text-white mt-8 mb-2 z-10">{t.history.emptyTitle}</h3>
-          <p className="text-zinc-400 text-center max-w-md z-10 text-sm leading-relaxed">
+        <div className="flex flex-col items-center justify-center border-b border-border py-14 sm:py-20 px-4 text-center">
+          <FileText className="w-9 h-9 text-muted-foreground" aria-hidden="true" />
+          <h2 className="font-serif text-2xl font-normal tracking-tight text-foreground mt-5 text-balance">
+            {t.history.emptyTitle}
+          </h2>
+          <p className="text-muted-foreground max-w-md text-sm leading-relaxed mt-2 text-pretty">
             {t.history.emptySubtitle}
           </p>
+          <Link
+            href="/dashboard"
+            className="mt-7 inline-flex min-h-11 items-center rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          >
+            {t.history.createFirst}
+          </Link>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="w-full space-y-6 animate-in fade-in duration-300">
-      
-      {/* Header & Page Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white mb-1 flex items-center gap-3">
-            <History className="w-7 h-7 sm:w-8 sm:h-8 text-cyan-400" />
-            {t.history.title}
-          </h1>
-          <p className="text-zinc-400 text-sm">{t.history.subtitle}</p>
-        </div>
-      </div>
+    <div className="w-full max-w-6xl mx-auto min-w-0 space-y-6">
+      <HistoryHeader
+        title={t.history.title}
+        subtitle={t.history.subtitle}
+        count={documents.length}
+        countLabel={t.history.generatedDoc}
+      />
 
-      {/* Executive Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div className="bg-zinc-900/60 border border-white/10 rounded-xl p-4 flex items-center gap-3.5 relative overflow-hidden group hover:border-white/20 transition-all shadow-lg">
-          <div className="w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-400/20 flex items-center justify-center shrink-0 text-cyan-400 group-hover:scale-105 transition-transform">
-            <FileText className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="text-xs text-zinc-400 font-medium block">{t.history.totalDocs}</span>
-            <span className="text-xl font-bold text-white tracking-tight">{stats.total}</span>
-          </div>
+      {/* Archival Filter & Density Bar */}
+      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between border-b border-border pb-5">
+        <div className="relative flex-1 min-w-0">
+          <Search
+            className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+            aria-hidden="true"
+          />
+          <label htmlFor="history-search" className="sr-only">
+            {t.history.searchLabel}
+          </label>
+          <Input
+            id="history-search"
+            type="text"
+            placeholder={t.history.searchPlaceholder}
+            value={searchQuery}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            className="pl-10 pr-11 h-11 text-base sm:text-sm w-full bg-transparent border-border focus-visible:bg-card/60"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label={t.history.resetFilters}
+              onClick={() => handleSearchChange("")}
+              className="absolute right-0.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer touch-target flex items-center justify-center rounded-md"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        <div className="bg-zinc-900/60 border border-white/10 rounded-xl p-4 flex items-center gap-3.5 relative overflow-hidden group hover:border-white/20 transition-all shadow-lg">
-          <div className="w-11 h-11 rounded-xl bg-amethyst-glow/10 border border-amethyst-glow/20 flex items-center justify-center shrink-0 text-amethyst-glow group-hover:scale-105 transition-transform">
-            <Brain className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <span className="text-xs text-zinc-400 font-medium block truncate">{t.history.mostUsedModel}</span>
-            <span className="text-base font-bold text-white tracking-tight truncate block">{stats.topModel}</span>
-          </div>
-        </div>
-
-        <div className="bg-zinc-900/60 border border-white/10 rounded-xl p-4 flex items-center gap-3.5 relative overflow-hidden group hover:border-white/20 transition-all shadow-lg">
-          <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-400/20 flex items-center justify-center shrink-0 text-emerald-400 group-hover:scale-105 transition-transform">
-            <Clock className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="text-xs text-zinc-400 font-medium block">{t.history.lastActivity}</span>
-            <span className="text-sm font-bold text-white tracking-tight">{stats.lastDate}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Search Bar & Provider Filters */}
-      <div className="space-y-3 bg-zinc-950/70 border border-white/10 rounded-2xl p-4 shadow-xl">
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-          {/* Search Input */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-            <Input
-              type="text"
-              placeholder={t.history.searchPlaceholder}
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              className="bg-zinc-900/80 border-white/10 text-white pl-10 pr-11 h-12 text-base sm:h-10 sm:text-xs rounded-xl focus-visible:ring-cyan-500 placeholder:text-zinc-500 w-full"
-            />
-            {searchQuery && (
+        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+          <span className="text-xs text-muted-foreground font-medium">
+            {t.history.itemsPerPage}
+          </span>
+          <div className="inline-flex items-center border border-border rounded-lg p-0.5">
+            {[6, 12, 24].map((size) => (
               <button
+                key={size}
                 type="button"
-                onClick={() => handleSearchChange("")}
-                className="absolute right-1 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer touch-target flex items-center justify-center"
+                aria-pressed={pageSize === size}
+                onClick={() => {
+                  setPageSize(size);
+                  setCurrentPage(1);
+                }}
+                className={cn(
+                  "min-h-11 sm:min-h-9 min-w-11 sm:min-w-9 px-2.5 text-xs rounded-md font-medium tabular-nums transition-colors cursor-pointer",
+                  pageSize === size
+                    ? "bg-secondary text-foreground font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
               >
-                <X className="w-3.5 h-3.5" />
+                {size}
               </button>
-            )}
+            ))}
           </div>
-
-          {/* Page Size Selector */}
-          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-            <span className="text-xs text-zinc-400 font-medium">{t.history.itemsPerPage}:</span>
-            <div className="flex items-center bg-zinc-900/80 border border-white/10 rounded-xl p-0.5">
-              {[6, 12, 24].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => { setPageSize(size); setCurrentPage(1); }}
-                  className={`min-h-[40px] min-w-[40px] px-3 text-xs rounded-lg font-semibold transition-all cursor-pointer ${
-                    pageSize === size 
-                      ? "bg-cyan-500 text-zinc-950 shadow-sm" 
-                      : "text-zinc-400 hover:text-white"
-                  }`}
-                >
-                  {size}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Filter Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {[
-            { id: "all", label: t.history.filterAll || "All Models", count: providerCounts.all },
-            { id: "groq", label: "Groq", count: providerCounts.groq },
-            { id: "google", label: "Google Gemini", count: providerCounts.google },
-            { id: "openai", label: "OpenAI", count: providerCounts.openai },
-            { id: "anthropic", label: "Anthropic Claude", count: providerCounts.anthropic },
-            { id: "deepseek", label: "DeepSeek", count: providerCounts.deepseek },
-            { id: "openrouter", label: "OpenRouter", count: providerCounts.openrouter },
-          ].map((tab) => {
-            if (tab.id !== "all" && !tab.count) return null;
-            const isSelected = selectedProviderFilter === tab.id;
-
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => handleProviderFilterChange(tab.id)}
-                className={`min-h-[40px] px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
-                  isSelected
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-[0_0_12px_rgba(6,182,212,0.2)]"
-                    : "bg-zinc-900/80 text-zinc-400 hover:text-white border border-white/5 hover:bg-zinc-800/80"
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                  isSelected ? "bg-cyan-400/20 text-cyan-200" : "bg-white/10 text-zinc-400"
-                }`}>
-                  {tab.count || 0}
-                </span>
-              </button>
-            );
-          })}
         </div>
       </div>
 
-      {/* Main Document Table / List */}
-      <div className="w-full flex flex-col ethereal-panel rounded-2xl overflow-hidden border border-white/10 shadow-2xl bg-zinc-950/60">
-        
-        {/* Table Header Bar */}
-        <div className="flex items-center px-4 sm:px-6 py-3.5 border-b border-white/10 bg-zinc-900/50 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
-          <div className="w-8 shrink-0"></div>
-          <div className="flex-1 min-w-0">{t.history.colCompany}</div>
-          <div className="w-36 hidden sm:block">{t.history.colModel}</div>
-          <div className="w-32 hidden md:block text-right">{t.history.colDate}</div>
-          <div className="w-24 text-right"></div>
-        </div>
+      {/* Editorial Correspondence Ledger */}
+      <section aria-label={t.history.title} className="min-w-0">
+        {filteredDocuments.length > 0 && (
+          <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_9rem_auto] items-center gap-4 px-2 pb-2.5 border-b border-border text-xs font-medium text-muted-foreground">
+            <div className="min-w-0">{t.history.colCompany}</div>
+            <div>{t.history.colDate}</div>
+            <div className="text-right min-w-[12.5rem]" aria-hidden="true" />
+          </div>
+        )}
 
-        {/* Empty Search State */}
         {filteredDocuments.length === 0 && (
-          <div className="py-16 text-center space-y-3 px-4">
-            <Search className="w-10 h-10 text-zinc-600 mx-auto" />
-            <h4 className="text-base font-semibold text-white">{t.history.noMatchesFound}</h4>
+          <div className="py-14 text-center space-y-3 border-b border-border px-2">
+            <Search className="w-8 h-8 text-muted-foreground mx-auto" aria-hidden="true" />
+            <h2 className="font-serif text-xl font-normal text-foreground text-balance">
+              {t.history.noMatchesFound}
+            </h2>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => { setSearchQuery(""); setSelectedProviderFilter("all"); setCurrentPage(1); }}
-              className="border-white/10 hover:bg-white/5 text-xs text-cyan-400 cursor-pointer"
+              onClick={() => {
+                setSearchQuery("");
+                setCurrentPage(1);
+              }}
+              className="min-h-11 sm:min-h-9 px-4 text-xs cursor-pointer"
             >
               {t.history.resetFilters}
             </Button>
           </div>
         )}
 
-        {/* Document Accordion Rows */}
-        <div className="divide-y divide-white/5">
-          {paginatedDocuments.map((doc) => {
-            const isExpanded = expandedId === doc.id;
-            const displayTitle = (doc.company_name && doc.company_name !== "Not Specified")
-              ? doc.company_name
-              : extractCompanyAndRole(doc.job_description, doc.generated_content);
-            const { label: modelLabel, badgeColor } = getModelInfo(doc.ai_model_used);
-            const wordCount = getDocWordCount(doc.generated_content);
-
-            return (
-              <div key={doc.id} className="flex flex-col group/row transition-colors">
-                {/* Inbox Row */}
-                <div
-                  className={cn(
-                    "flex items-center px-4 sm:px-6 py-4 hover:bg-zinc-900/60 transition-colors w-full cursor-pointer",
-                    isExpanded ? "bg-zinc-900/40" : ""
-                  )}
-                  onClick={() => setExpandedId(isExpanded ? null : doc.id)}
-                >
-                  {/* Expand Chevron Icon */}
-                  <div className="w-8 shrink-0 text-zinc-500 group-hover/row:text-cyan-400 transition-colors">
-                    <ChevronRight className={cn("w-4 h-4 transition-transform duration-300", isExpanded && "rotate-90 text-cyan-400")} />
-                  </div>
-
-                  {/* Company & Targeting Details */}
-                  <div className="flex-1 min-w-0 pr-4">
-                    <h3 className={cn(
-                      "text-sm font-semibold truncate transition-colors",
-                      isExpanded ? "text-cyan-300" : "text-white group-hover/row:text-zinc-100"
-                    )}>
-                      {displayTitle}
-                    </h3>
-                    <div className="flex items-center gap-3 text-xs text-zinc-400 mt-1">
-                      <span className="flex items-center gap-1.5 truncate">
-                        <Briefcase className="w-3 h-3 text-zinc-500 shrink-0" />
-                        <span className="truncate">{t.history.targeting}</span>
-                      </span>
-                      <span className="text-zinc-600">•</span>
-                      <span className="font-mono text-[11px] text-zinc-400">
-                        {wordCount} {t.history.docWordCount || "words"}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* AI Model Badge */}
-                  <div className="w-36 hidden sm:flex items-center shrink-0">
-                    <span className={cn(
-                      "inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-semibold border font-mono shadow-sm",
-                      badgeColor
-                    )}>
-                      {modelLabel}
-                    </span>
-                  </div>
-
-                  {/* Date */}
-                  <div className="w-32 hidden md:block text-right shrink-0">
-                    <span className="text-xs text-zinc-400">
-                      {format(new Date(doc.created_at), "MMM d • h:mm a")}
-                    </span>
-                  </div>
-
-                  {/* Quick Action Delete / Expand */}
-                  <div className="w-24 flex items-center justify-end gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      title={t.history.deleteBtn || "Delete"}
-                      onClick={() => setDocToDelete(doc)}
-                      className="touch-target p-2 rounded-lg text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition-all cursor-pointer flex items-center justify-center"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(isExpanded ? null : doc.id)}
-                      className="min-h-[44px] px-3 py-1 rounded-lg text-xs font-semibold text-zinc-400 hover:text-white hover:bg-white/10 transition-all cursor-pointer"
-                    >
-                      {isExpanded ? (t.history.hideDetails || "Hide") : (t.history.viewDetails || "View")}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expanded Document View */}
-                {isExpanded && (
-                  <div className="w-full bg-zinc-950/90 border-t border-b border-white/10 p-4 sm:p-8 animate-in slide-in-from-top-2 fade-in duration-300">
-                    <div className="max-w-4xl mx-auto space-y-6">
-                      
-                      {/* Document Meta Header Bar */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
-                        <div className="space-y-1">
-                          <h4 className="text-base font-bold text-white flex items-center gap-2">
-                            <Sparkles className="w-4 h-4 text-cyan-400" />
-                            <span>{displayTitle}</span>
-                          </h4>
-                          <div className="flex items-center gap-3 text-xs text-zinc-400">
-                            <span className="flex items-center gap-1">
-                              <Calendar className="w-3.5 h-3.5 text-zinc-500" />
-                              {format(new Date(doc.created_at), "MMMM d, yyyy • h:mm a")}
-                            </span>
-                            <span>•</span>
-                            <span className="text-cyan-300 font-mono">
-                              {modelLabel}
-                            </span>
-                            <span>•</span>
-                            <span className="font-mono text-zinc-400">
-                              {wordCount} {t.history.docWordCount || "words"}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Action Buttons */}
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <Button
-                            type="button"
-                            onClick={() => handleCopy(doc.generated_content, doc.id)}
-                            className="bg-zinc-900 hover:bg-zinc-800 text-white text-xs px-4 h-11 rounded-xl border border-white/10 flex flex-1 sm:flex-none items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
-                          >
-                            {copiedId === doc.id ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-zinc-300" />
-                            )}
-                            <span>{copiedId === doc.id ? t.history.copiedBtn : t.history.copyBtn}</span>
-                          </Button>
-
-                          <Button
-                            type="button"
-                            onClick={() => handleDownloadPDF(doc.generated_content, doc.id)}
-                            disabled={downloadingId === doc.id}
-                            className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs px-4 h-11 rounded-xl flex flex-1 sm:flex-none items-center justify-center gap-1.5 cursor-pointer shadow-[0_0_12px_rgba(6,182,212,0.25)] active:scale-95 transition-all"
-                          >
-                            <Download className={cn("w-3.5 h-3.5", downloadingId === doc.id && "animate-bounce")} />
-                            <span>{t.history.pdfBtn}</span>
-                          </Button>
-
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            onClick={() => setDocToDelete(doc)}
-                            className="text-red-400 hover:text-red-300 hover:bg-red-500/10 text-xs px-3 h-11 w-11 justify-center rounded-xl cursor-pointer flex items-center"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-
-                      {/* Document Content Paper Card */}
-                      <div className="bg-zinc-900/40 p-4 sm:p-10 rounded-2xl border border-white/10 shadow-inner max-h-[700px] overflow-y-auto ethereal-scrollbar">
-                        <article className="prose prose-invert prose-p:font-serif prose-headings:font-serif prose-sm sm:prose-base max-w-none text-zinc-200 leading-relaxed font-serif">
-                          <ReactMarkdown>
-                            {doc.generated_content.replace(/<!--[\s\S]*?-->/g, "").trim()}
-                          </ReactMarkdown>
-                        </article>
-                      </div>
-
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Luxury Pagination Footer */}
         {filteredDocuments.length > 0 && (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 px-4 sm:px-6 py-4 border-t border-white/10 bg-zinc-900/60">
-            {/* Showing Range Info */}
-            <div className="text-xs text-zinc-400 font-medium">
+          <ul className="divide-y divide-border border-b border-border">
+            {paginatedDocuments.map((doc) => {
+              const isExpanded = expandedId === doc.id;
+              const displayTitle = getDisplayTitle(doc);
+              const { company, role } = getCompanyAndRole(doc);
+              const { label: modelLabel } = getModelInfo(doc.ai_model_used);
+              const wordCount = getDocWordCount(doc.generated_content);
+              const formattedDate = dateFormatter.format(new Date(doc.created_at));
+              const isCopied = copiedId === doc.id;
+              const isDownloading = downloadingId === doc.id;
+
+              return (
+                <li key={doc.id} className="min-w-0">
+                  <div
+                    className={cn(
+                      "px-1 sm:px-2 py-3.5 sm:py-4 transition-colors",
+                      "flex flex-col gap-2 sm:grid sm:grid-cols-[minmax(0,1fr)_9rem_auto] sm:items-center sm:gap-4",
+                      isExpanded ? "bg-secondary/35" : "hover:bg-secondary/20"
+                    )}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      aria-controls={`history-document-${doc.id}`}
+                      onClick={() => setExpandedId(isExpanded ? null : doc.id)}
+                      className="group flex items-start gap-3 min-w-0 w-full min-h-11 py-1 text-left cursor-pointer rounded-sm"
+                    >
+                      <ChevronRight
+                        aria-hidden="true"
+                        className={cn(
+                          "w-4 h-4 mt-1.5 shrink-0 text-muted-foreground transition-transform duration-150",
+                          isExpanded && "rotate-90 text-primary"
+                        )}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                          <h2 className="font-serif text-[17px] sm:text-[18px] font-medium leading-snug text-foreground truncate max-w-full transition-colors group-hover:text-primary">
+                            {company}
+                          </h2>
+                          {role ? (
+                            <span className="text-xs sm:text-[13px] font-medium text-muted-foreground truncate max-w-full">
+                              {role}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground mt-0.5 tabular-nums">
+                          <span>
+                            {wordCount} {t.history.docWordCount}
+                          </span>
+                          <span className="sm:hidden" aria-hidden="true">
+                            ·
+                          </span>
+                          <time dateTime={doc.created_at} className="sm:hidden">
+                            {formattedDate}
+                          </time>
+                        </div>
+                      </div>
+                    </button>
+
+                    <time
+                      dateTime={doc.created_at}
+                      className="hidden sm:block text-xs text-muted-foreground tabular-nums"
+                    >
+                      {formattedDate}
+                    </time>
+
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1 pl-7 sm:pl-0 shrink-0">
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          aria-label={`${isCopied ? t.history.copiedBtn : t.history.copyBtn}: ${displayTitle}`}
+                          title={isCopied ? t.history.copiedBtn : t.history.copyBtn}
+                          onClick={() => void handleCopy(doc.generated_content, doc.id)}
+                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors cursor-pointer inline-flex items-center justify-center"
+                        >
+                          {isCopied ? (
+                            <Check
+                              className="w-4 h-4 text-emerald-700 dark:text-emerald-400"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Copy className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${t.history.pdfBtn}: ${displayTitle}`}
+                          title={t.history.pdfBtn}
+                          disabled={isDownloading}
+                          onClick={() => void handleDownloadPDF(doc)}
+                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 disabled:opacity-50 transition-colors cursor-pointer inline-flex items-center justify-center"
+                        >
+                          <Download className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${t.history.deleteBtn}: ${displayTitle}`}
+                          title={t.history.deleteBtn}
+                          onClick={() => setDocToDelete(doc)}
+                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 transition-colors cursor-pointer inline-flex items-center justify-center"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant={isExpanded ? "secondary" : "ghost"}
+                        size="sm"
+                        onClick={() => setExpandedId(isExpanded ? null : doc.id)}
+                        aria-expanded={isExpanded}
+                        aria-controls={`history-document-${doc.id}`}
+                        className="min-h-11 sm:min-h-9 px-3 text-xs font-medium cursor-pointer"
+                      >
+                        {isExpanded ? t.history.hideDetails : t.history.viewDetails}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div
+                      id={`history-document-${doc.id}`}
+                      className="border-t border-border/70 bg-secondary/20 px-2 py-5 sm:px-4 sm:py-6 space-y-5 min-w-0"
+                    >
+                      <LetterSheet
+                        title={displayTitle}
+                        content={stripMetadataComments(doc.generated_content)}
+                        outputLanguage={doc.output_language}
+                        onCopy={() => void handleCopy(doc.generated_content, doc.id)}
+                        copied={isCopied}
+                        onDownloadPdf={() => void handleDownloadPDF(doc)}
+                        isDownloadingPdf={isDownloading}
+                        metadataNote={`${formattedDate} · ${modelLabel}`}
+                        extraActions={
+                          <>
+                            {doc.job_description?.trim() ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleReuseInWorkspace(doc)}
+                                className="min-h-11 sm:min-h-9 px-3 text-xs border-[var(--paper-border)] bg-transparent text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
+                                <span>{t.history.reuseInWorkspace}</span>
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`${t.history.deleteBtn}: ${displayTitle}`}
+                              onClick={() => setDocToDelete(doc)}
+                              className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 text-destructive-text hover:bg-destructive/10 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </Button>
+                          </>
+                        }
+                      />
+
+                      <DocumentRevisionControls
+                        documentId={doc.id}
+                        currentRevision={doc.revision ?? 1}
+                        language={language}
+                        onRestore={async (version) => {
+                          if (!version.outputLanguage) return false;
+                          const result = await saveDocumentRevision({
+                            documentId: doc.id,
+                            content: version.content,
+                            expectedRevision: doc.revision ?? 1,
+                            outputLanguage: version.outputLanguage,
+                          });
+                          if ("error" in result) return false;
+                          setDocuments((previous) =>
+                            previous.map((entry) =>
+                              entry.id === doc.id
+                                ? {
+                                    ...entry,
+                                    generated_content: result.content,
+                                    revision: result.revision,
+                                    output_language: result.outputLanguage,
+                                  }
+                                : entry
+                            )
+                          );
+                          return true;
+                        }}
+                      />
+
+                      {doc.job_description?.trim() ? (
+                        <details className="border-t border-border pt-3">
+                          <summary className="min-h-11 flex items-center cursor-pointer text-xs font-semibold text-foreground select-none rounded-sm">
+                            {t.history.originalPosting}
+                          </summary>
+                          <div className="mt-2 border-t border-border/70 pt-3">
+                            <h3 className="sr-only">{t.history.originalPosting}</h3>
+                            <p className="text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+                              {doc.job_description}
+                            </p>
+                          </div>
+                        </details>
+                      ) : null}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {filteredDocuments.length > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-5">
+            <div className="text-xs text-muted-foreground tabular-nums">
               <span>{t.history.showingResults} </span>
-              <strong className="text-white">
-                {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, filteredDocuments.length)}
+              <strong className="text-foreground">
+                {(currentPage - 1) * pageSize + 1}–
+                {Math.min(currentPage * pageSize, filteredDocuments.length)}
               </strong>
               <span> {t.history.of} </span>
-              <strong className="text-white">{filteredDocuments.length}</strong>
-              <span> {t.history.totalDocs?.toLowerCase()}</span>
+              <strong className="text-foreground">{filteredDocuments.length}</strong>
             </div>
 
-            {/* Pagination Controls */}
-            <div className="flex items-center gap-1.5">
-              {/* Previous Page Button */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-full">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-label={t.history.prevPage}
                 onClick={() => handlePageChange(currentPage - 1)}
                 disabled={currentPage === 1}
-                className="h-11 sm:h-8 px-3 sm:px-2.5 border-white/10 hover:bg-white/5 text-xs text-zinc-300 disabled:opacity-30 rounded-lg cursor-pointer flex items-center gap-1"
+                className="min-h-11 min-w-11 sm:min-h-9 px-3 text-xs cursor-pointer inline-flex items-center gap-1"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">{t.history.prevPage}</span>
               </Button>
 
-              {/* Numbered Page Buttons */}
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-center gap-1">
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => {
-                  // Show max 5 buttons (first, last, current, adjacent)
                   if (
                     totalPages > 5 &&
                     pageNum !== 1 &&
@@ -599,7 +664,11 @@ export default function HistoryList({ initialDocuments }: { initialDocuments: Do
                     Math.abs(pageNum - currentPage) > 1
                   ) {
                     if (pageNum === 2 || pageNum === totalPages - 1) {
-                      return <span key={pageNum} className="text-xs text-zinc-600 px-1">...</span>;
+                      return (
+                        <span key={pageNum} className="text-xs text-muted-foreground px-1">
+                          ...
+                        </span>
+                      );
                     }
                     return null;
                   }
@@ -609,12 +678,15 @@ export default function HistoryList({ initialDocuments }: { initialDocuments: Do
                     <button
                       key={pageNum}
                       type="button"
+                      aria-label={`${t.history.page} ${pageNum}`}
+                      aria-current={isActive ? "page" : undefined}
                       onClick={() => handlePageChange(pageNum)}
-                      className={`w-11 h-11 sm:w-8 sm:h-8 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center ${
+                      className={cn(
+                        "min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-lg text-xs font-medium tabular-nums transition-colors cursor-pointer flex items-center justify-center",
                         isActive
-                          ? "bg-cyan-500 text-zinc-950 font-bold shadow-[0_0_12px_rgba(6,182,212,0.4)]"
-                          : "text-zinc-400 hover:text-white hover:bg-white/10"
-                      }`}
+                          ? "bg-primary text-primary-foreground font-semibold"
+                          : "text-muted-foreground hover:text-foreground hover:bg-secondary"
+                      )}
                     >
                       {pageNum}
                     </button>
@@ -622,69 +694,66 @@ export default function HistoryList({ initialDocuments }: { initialDocuments: Do
                 })}
               </div>
 
-              {/* Next Page Button */}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-label={t.history.nextPage}
                 onClick={() => handlePageChange(currentPage + 1)}
                 disabled={currentPage === totalPages}
-                className="h-11 sm:h-8 px-3 sm:px-2.5 border-white/10 hover:bg-white/5 text-xs text-zinc-300 disabled:opacity-30 rounded-lg cursor-pointer flex items-center gap-1"
+                className="min-h-11 min-w-11 sm:min-h-9 px-3 text-xs cursor-pointer inline-flex items-center gap-1"
               >
                 <span className="hidden sm:inline">{t.history.nextPage}</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
               </Button>
             </div>
           </div>
         )}
+      </section>
 
-      </div>
-
-      {/* Delete Confirmation Modal */}
       <Dialog open={!!docToDelete} onOpenChange={(open) => !open && setDocToDelete(null)}>
-        <DialogContent className="bg-zinc-950 border border-red-500/30 text-white w-[calc(100vw-2rem)] sm:max-w-md p-4 sm:p-6 rounded-2xl shadow-2xl">
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:max-w-md p-6 rounded-xl">
           <DialogHeader className="space-y-3">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 shadow-[0_0_15px_rgba(239,68,68,0.2)]">
-              <Trash2 className="w-6 h-6" />
+            <div className="mx-auto w-12 h-12 rounded-xl bg-destructive/10 border border-destructive/25 flex items-center justify-center text-destructive-text">
+              <Trash2 className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="text-center space-y-1.5">
-              <DialogTitle className="text-lg font-bold text-white">
-                {t.history.confirmDeleteTitle || "Delete Document"}
+              <DialogTitle className="font-serif text-xl font-normal text-foreground">
+                {t.history.confirmDeleteTitle}
               </DialogTitle>
-              <DialogDescription className="text-xs text-zinc-400 leading-relaxed">
-                {t.history.confirmDeleteDesc || "Are you sure you want to delete this document? This action cannot be undone."}
+              <DialogDescription className="text-xs text-muted-foreground leading-relaxed text-pretty">
+                {t.history.confirmDeleteDesc}
               </DialogDescription>
             </div>
           </DialogHeader>
 
           {docToDelete && (
-            <div className="p-3 bg-zinc-900/80 rounded-xl border border-white/5 text-xs text-zinc-300 truncate">
-              <strong>{docToDelete.company_name && docToDelete.company_name !== "Not Specified" ? docToDelete.company_name : extractCompanyAndRole(docToDelete.job_description, docToDelete.generated_content)}</strong>
+            <div className="p-3 bg-secondary/60 rounded-lg border border-border text-xs text-foreground truncate font-medium">
+              {getDisplayTitle(docToDelete)}
             </div>
           )}
 
-          <DialogFooter className="flex flex-row gap-2 pt-2 sm:justify-end">
+          <DialogFooter className="flex flex-row gap-2 pt-2 sm:justify-end bg-transparent border-0 p-0 m-0">
             <Button
               type="button"
               variant="outline"
               onClick={() => setDocToDelete(null)}
               disabled={isDeleting}
-              className="flex-1 border-white/10 hover:bg-white/5 text-zinc-300 text-xs h-11 rounded-xl cursor-pointer"
+              className="flex-1 text-xs min-h-11 cursor-pointer"
             >
-              {t.history.cancelDeleteBtn || "Cancel"}
+              {t.history.cancelDeleteBtn}
             </Button>
             <Button
               type="button"
               onClick={handleDeleteConfirm}
               disabled={isDeleting}
-              className="flex-1 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold h-11 rounded-xl cursor-pointer shadow-[0_0_15px_rgba(239,68,68,0.3)] active:scale-95"
+              className="flex-1 bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-semibold min-h-11 cursor-pointer"
             >
-              {isDeleting ? (t.history.deletingBtn || "Deleting...") : (t.history.deleteBtn || "Delete")}
+              {isDeleting ? t.history.deletingBtn : t.history.deleteBtn}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
     </div>
   );
 }

@@ -2,9 +2,39 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/utils/supabase/server";
-import { parseStoredUserKeys, encryptUserKeys } from "@/utils/byok";
+import { parseStoredUserKeys, encryptUserKeys, getConfiguredProviders } from "@/utils/byok";
+import { AI_PROVIDERS } from "@/utils/ai-models";
+import { normalizeCustomBaseURL, readCustomAPIConfig, validateCustomAPIConfig } from "@/utils/custom-api-config";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
+
+const ALLOWED_UI_LANGUAGES = new Set(["English", "Spanish", "French", "Portuguese"]);
+const MAX_RESUME_LENGTH = 60_000;
+const MAX_AVATAR_DATA_URL_LENGTH = 200_000;
+const SAFE_DATA_IMAGE_PREFIX = /^data:image\/(?:jpeg|jpg|png|webp);base64,[a-z0-9+/=]+$/i;
+
+function isValidAvatarValue(value: string | null): boolean {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("data:")) {
+    return trimmed.length <= MAX_AVATAR_DATA_URL_LENGTH && SAFE_DATA_IMAGE_PREFIX.test(trimmed);
+  }
+  if (trimmed.length > 2048 || /[\x00-\x20\x7f\\]/.test(trimmed)) return false;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 export async function updateAvatar(avatarUrl: string | null) {
+  if (!isValidAvatarValue(avatarUrl)) {
+    return { error: "Invalid avatar image format or size." };
+  }
+
+  const normalizedAvatar = avatarUrl === null ? null : avatarUrl.trim();
   const supabase = await createClient();
 
   const {
@@ -27,16 +57,16 @@ export async function updateAvatar(avatarUrl: string | null) {
   try {
     const { error } = await supabase
       .from("profiles")
-      .update({ avatar_url: avatarUrl })
+      .update({ avatar_url: normalizedAvatar })
       .eq("id", user.id);
-      
+
     if (error) {
       console.warn("Notice: avatar_url column in profiles update:", error.message);
       return { error: error.message };
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.warn("Could not save avatar to profiles table:", err);
-    return { error: err?.message || "Database update failed" };
+    return { error: err instanceof Error ? err.message : "Database update failed" };
   }
 
   revalidatePath("/dashboard", "layout");
@@ -44,6 +74,39 @@ export async function updateAvatar(avatarUrl: string | null) {
 }
 
 export async function updateProfile(data: { resume_text?: string; output_language?: string; ui_language?: string }) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { error: "Invalid profile payload." };
+  }
+
+  const payload: {
+    resume_text?: string;
+    output_language?: string;
+    ui_language?: string;
+  } = {};
+
+  if (data.resume_text !== undefined) {
+    if (typeof data.resume_text !== "string" || data.resume_text.length > MAX_RESUME_LENGTH) {
+      return { error: "Resume text exceeds maximum allowed length." };
+    }
+    payload.resume_text = data.resume_text;
+  }
+
+  if (data.ui_language !== undefined) {
+    const normalizedUi = normalizeOutputLanguage(data.ui_language, "Spanish");
+    if (!ALLOWED_UI_LANGUAGES.has(normalizedUi)) {
+      return { error: "Unsupported interface language." };
+    }
+    payload.ui_language = normalizedUi;
+  }
+
+  if (data.output_language !== undefined) {
+    payload.output_language = normalizeOutputLanguage(data.output_language, "Spanish");
+  }
+
+  if (Object.keys(payload).length === 0) {
+    return { error: "No valid profile fields provided." };
+  }
+
   const supabase = await createClient();
 
   const { data: { user } } = await supabase.auth.getUser();
@@ -54,17 +117,22 @@ export async function updateProfile(data: { resume_text?: string; output_languag
 
   const { error } = await supabase
     .from("profiles")
-    .update(data)
+    .update(payload)
     .eq("id", user.id);
 
   if (error) {
     return { error: error.message };
   }
 
+  revalidatePath("/dashboard", "layout");
   return { success: true };
 }
 
 export async function updateResume(resumeText: string) {
+  if (typeof resumeText !== "string" || resumeText.length > MAX_RESUME_LENGTH) {
+    return { error: "Resume text exceeds maximum allowed length." };
+  }
+
   const supabase = await createClient();
 
   const {
@@ -75,47 +143,46 @@ export async function updateResume(resumeText: string) {
     return { error: "Not authenticated" };
   }
 
-  const { error } = await supabase
-    .from("profiles")
-    .update({ resume_text: resumeText })
-    .eq("id", user.id);
+  // The client checks `result.error` by truthiness: an empty message would be a
+  // false success and discard the draft. Fall back whenever the message is blank.
+  const saveError = (message: string | undefined) => ({
+    error: message?.trim() ? message : "No se pudo confirmar el guardado del currículum.",
+  });
 
-  if (error) {
-    return { error: error.message };
+  // An empty result without an error must not confirm the save and let the
+  // client discard its draft. Verify the single affected row belongs to the user.
+  try {
+    const { data: updated, error } = await supabase
+      .from("profiles")
+      .update({ resume_text: resumeText })
+      .eq("id", user.id)
+      .select("id")
+      .single();
+
+    if (error) {
+      return saveError(error.message);
+    }
+    if (!updated || updated.id !== user.id) {
+      return saveError(undefined);
+    }
+  } catch (err: unknown) {
+    return saveError(err instanceof Error ? err.message : undefined);
   }
 
+  revalidatePath("/dashboard", "layout");
   return { success: true };
 }
 
 export async function updateBYOK(key: string) {
-  const supabase = await createClient();
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { error: "Not authenticated" };
-  }
-
-  // Legacy single-key form (AIUsageForm): normalize to the same encrypted
-  // provider->key map shape used everywhere else.
-  const trimmed = key.trim();
-  const encrypted = trimmed ? encryptUserKeys({ google: trimmed }) : "";
-
-  const { error } = await supabase
-    .from("profiles")
-    .update({ byok_key: encrypted })
-    .eq("id", user.id);
-
-  if (error) {
-    return { error: error.message };
-  }
-
-  return { success: true };
+  // The legacy Google form must preserve every other provider, including Custom API.
+  return updateProviderKey("google", key);
 }
 
 export async function updateProviderKey(provider: string, key: string) {
+  if (typeof provider !== "string" || !Object.hasOwn(AI_PROVIDERS, provider) || typeof key !== "string" || key.length > 4096 || /[\x00-\x1f\x7f]/.test(key)) {
+    return { error: "Proveedor o API key inválidos." };
+  }
+  if (provider === "custom" && key.trim()) return { error: "Configura la URL y la clave desde API personalizada." };
   const supabase = await createClient();
 
   const {
@@ -126,14 +193,16 @@ export async function updateProviderKey(provider: string, key: string) {
     return { error: "Not authenticated" };
   }
 
-  // Fetch current byok_key (encrypted at rest)
-  const { data: profile } = await supabase
+  // Read failures must not turn an update into replacement of all other keys.
+  const { data: profile, error: readError } = await supabase
     .from("profiles")
     .select("byok_key")
     .eq("id", user.id)
     .single();
-
-  const keys = parseStoredUserKeys(profile?.byok_key);
+  if (readError || !profile) return { error: "No se pudo cargar la configuración actual." };
+  let keys: Record<string, string>;
+  try { keys = parseStoredUserKeys(profile.byok_key, true); }
+  catch { return { error: "No se pudieron leer las claves guardadas. No se modificó la configuración." }; }
 
   if (key.trim() === "") {
     delete keys[provider];
@@ -141,7 +210,9 @@ export async function updateProviderKey(provider: string, key: string) {
     keys[provider] = key.trim();
   }
 
-  const encrypted = encryptUserKeys(keys);
+  let encrypted: string;
+  try { encrypted = encryptUserKeys(keys); }
+  catch { return { error: "No se pudieron cifrar las claves. No se modificó la configuración." }; }
 
   const { error } = await supabase
     .from("profiles")
@@ -155,7 +226,43 @@ export async function updateProviderKey(provider: string, key: string) {
   // Security: never return raw key values to the client. Only the list of
   // configured provider IDs is safe to send back over the wire.
   const configuredProviders = Object.keys(keys).filter((k) => !!keys[k]?.trim());
+  revalidatePath("/dashboard", "layout");
   return { success: true, configuredProviders };
+}
+
+export async function updateCustomProvider(input: { baseURL: string; apiKey: string; modelIds: string }) {
+  if (!input || typeof input !== "object" || typeof input.apiKey !== "string" || input.apiKey.length > 4096 || /[\x00-\x1f\x7f]/.test(input.apiKey) || typeof input.modelIds !== "string" || input.modelIds.length > 10_050) {
+    return { error: "Configuración de API inválida." };
+  }
+  let baseURL: string;
+  try { baseURL = normalizeCustomBaseURL(typeof input.baseURL === "string" ? input.baseURL.trim() : input.baseURL); }
+  catch { return { error: "Usa una URL base HTTPS pública, sin parámetros, credenciales ni direcciones locales." }; }
+  const supabase = await createClient();
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) return { error: "Not authenticated" };
+  const { data: profile, error: readError } = await supabase.from("profiles").select("byok_key").eq("id", user.id).single();
+  if (readError || !profile) return { error: "No se pudo cargar la configuración actual." };
+  let keys: Record<string, string>;
+  try { keys = parseStoredUserKeys(profile.byok_key, true); }
+  catch { return { error: "No se pudieron leer las claves guardadas. No se modificó la configuración." }; }
+  const previous = readCustomAPIConfig(keys.custom);
+  // Never forward a previously saved key to a newly entered destination.
+  if (!input.apiKey.trim() && previous?.baseURL !== baseURL) {
+    return { error: "Al cambiar la URL debes ingresar la API key nuevamente." };
+  }
+  try {
+    const config = validateCustomAPIConfig({ baseURL, apiKey: input.apiKey.trim() || previous?.apiKey, modelIds: input.modelIds });
+    keys.custom = JSON.stringify(config);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Configuración de API inválida." };
+  }
+  let encrypted: string;
+  try { encrypted = encryptUserKeys(keys); }
+  catch { return { error: "No se pudieron cifrar las claves. No se modificó la configuración." }; }
+  const { error } = await supabase.from("profiles").update({ byok_key: encrypted }).eq("id", user.id);
+  if (error) return { error: "No se pudo guardar la API personalizada." };
+  revalidatePath("/dashboard", "layout");
+  return { success: true, configuredProviders: Object.keys(keys) };
 }
 
 export async function getProfile() {
@@ -179,7 +286,10 @@ export async function getProfile() {
     return { data: null, error: error.message };
   }
 
-  return { data, error: null };
+  if (!data) return { data: null, error: "Profile not found" };
+  const { byok_key, ...safeProfile } = data;
+  // A Server Action is callable by the browser even if its current caller is a Server Component.
+  return { data: { ...safeProfile, configuredProviders: getConfiguredProviders(byok_key) }, error: null };
 }
 
 export async function updateOnboardingCompleted() {

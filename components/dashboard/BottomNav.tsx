@@ -2,30 +2,46 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Zap, History, Settings } from "lucide-react";
+import { Feather, FileText, Settings } from "lucide-react";
 import { useLanguage } from "@/components/providers/language-provider";
 import { cn } from "@/lib/utils";
 
-// F1 mobile: bottom tab bar (phones only — md+ keeps the Topbar links).
 const TABS = [
-  { href: "/dashboard", match: (p: string) => p === "/dashboard", icon: Zap, key: "generate" },
-  { href: "/dashboard/history", match: (p: string) => p.startsWith("/dashboard/history"), icon: History, key: "history" },
-  { href: "/dashboard/settings", match: (p: string) => p.startsWith("/dashboard/settings"), icon: Settings, key: "settings" },
+  { href: "/dashboard", match: (p: string) => p === "/dashboard", icon: Feather, key: "generate" },
+  {
+    href: "/dashboard/history",
+    match: (p: string) => p === "/dashboard/history" || p.startsWith("/dashboard/history/"),
+    icon: FileText,
+    key: "history",
+  },
+  {
+    href: "/dashboard/settings",
+    match: (p: string) => p === "/dashboard/settings" || p.startsWith("/dashboard/settings/"),
+    icon: Settings,
+    key: "settings",
+  },
 ] as const;
 
-export function BottomNav() {
+export function BottomNav({ activePath }: { activePath?: string } = {}) {
   const pathname = usePathname();
   const { t } = useLanguage();
-  const labels = t.nav as unknown as Record<string, string>;
+  const rawPath = activePath ?? pathname ?? "";
+  const currentPath =
+    rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  const labels: Record<(typeof TABS)[number]["key"], string> = {
+    generate: t.nav.generate,
+    history: t.nav.history,
+    settings: t.nav.settings,
+  };
 
   return (
     <nav
-      aria-label="Primary"
-      className="md:hidden fixed bottom-0 inset-x-0 z-50 border-t border-white/10 bg-zinc-950/90 backdrop-blur-xl"
+      aria-label="Mobile navigation"
+      className="md:hidden fixed bottom-0 inset-x-0 z-50 border-t border-border bg-card"
     >
-      <div className="grid grid-cols-3 px-2 pt-1 pb-safe">
+      <div className="grid grid-cols-3 px-2 pb-safe">
         {TABS.map((tab) => {
-          const active = tab.match(pathname);
+          const active = tab.match(currentPath);
           const Icon = tab.icon;
           return (
             <Link
@@ -33,19 +49,24 @@ export function BottomNav() {
               href={tab.href}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "touch-target flex flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-semibold transition-colors",
-                active ? "text-white" : "text-zinc-500 active:text-zinc-200"
+                "touch-target relative flex flex-col items-center justify-center gap-1 pt-2.5 pb-2 px-1 rounded-md text-xs leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-[-3px]",
+                active
+                  ? "text-primary font-semibold"
+                  : "text-muted-foreground font-medium hover:text-foreground active:text-foreground"
               )}
             >
-              <span
-                className={cn(
-                  "flex items-center justify-center rounded-full px-5 py-1 transition-all",
-                  active && "bg-amethyst-glow/20 shadow-[0_0_14px_rgba(139,92,246,0.35)]"
-                )}
-              >
-                <Icon className={cn("h-5 w-5", active ? "text-amethyst-glow" : "text-zinc-500")} />
-              </span>
-              {labels[tab.key] || tab.key}
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-4 -top-px mx-auto h-[2px] max-w-12 bg-primary"
+                />
+              )}
+              <Icon
+                className="h-4 w-4 shrink-0"
+                strokeWidth={active ? 2.2 : 1.75}
+                aria-hidden="true"
+              />
+              <span className="max-w-full truncate">{labels[tab.key]}</span>
             </Link>
           );
         })}

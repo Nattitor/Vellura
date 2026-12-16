@@ -1,13 +1,40 @@
 import { createClient } from "@/utils/supabase/server";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
-import { generateText } from "ai";
+import { generateText, type LanguageModel } from "ai";
 import { NextResponse } from "next/server";
 import mammoth from "mammoth";
 import { extractText } from "unpdf";
 import { parseStoredUserKeys } from "@/utils/byok";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
+import { formatRawResumeTextLocally, getLocalResumeWarning } from "@/utils/resume-local-format";
+import { buildResumeParsingPrompt } from "@/utils/resume-prompt";
 
 export const maxDuration = 60; // Allow sufficient time for AI processing
+
+const PARSE_RATE_WINDOW_MS = 10 * 60 * 1000;
+const PARSE_RATE_MAX_REQUESTS = 10;
+const parseRateBuckets = new Map<string, number[]>();
+
+function checkParseRateLimit(userId: string): boolean {
+  const now = Date.now();
+  const cutoff = now - PARSE_RATE_WINDOW_MS;
+  const recent = (parseRateBuckets.get(userId) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= PARSE_RATE_MAX_REQUESTS) {
+    parseRateBuckets.set(userId, recent);
+    return false;
+  }
+  recent.push(now);
+  parseRateBuckets.set(userId, recent);
+  if (parseRateBuckets.size > 5000) {
+    for (const [key, timestamps] of parseRateBuckets.entries()) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) parseRateBuckets.delete(key);
+      else parseRateBuckets.set(key, active);
+    }
+  }
+  return true;
+}
 
 /**
  * Sanitizes markdown spacing, eliminating multiple consecutive blank lines
@@ -22,109 +49,6 @@ function cleanMarkdownSpacing(text: string): string {
     .trim();
 }
 
-/**
- * Intelligent rule-based formatter used when offline or as high-fidelity fallback.
- * Cleans PDF linebreaks, organizes sections, detects contacts, and structures in clean Markdown.
- */
-function formatRawResumeTextLocally(rawText: string, targetLanguage: string = "Spanish"): string {
-  const lines = rawText
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-
-  if (lines.length === 0) return rawText.trim();
-
-  // 1. Identify Candidate Name & Contact Info
-  const emailRegex = /([a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+)/gi;
-  const phoneRegex = /(\+?[0-9]{1,3}[-.\s]?)?(\(?\d{2,4}\)?[-.\s]?)?\d{3,5}[-.\s]?\d{3,5}/g;
-  const linkedinRegex = /(linkedin\.com\/in\/[a-zA-Z0-9_-]+)/gi;
-  const githubRegex = /(github\.com\/[a-zA-Z0-9_-]+)/gi;
-
-  const emails: string[] = [];
-  const phones: string[] = [];
-  const links: string[] = [];
-
-  for (const line of lines.slice(0, 15)) {
-    const matchedEmails = line.match(emailRegex);
-    if (matchedEmails) emails.push(...matchedEmails);
-
-    const matchedPhones = line.match(phoneRegex);
-    if (matchedPhones) {
-      for (const p of matchedPhones) {
-        if (p.replace(/\D/g, "").length >= 7 && p.replace(/\D/g, "").length <= 15) {
-          phones.push(p);
-        }
-      }
-    }
-
-    const matchedIn = line.match(linkedinRegex);
-    if (matchedIn) links.push(...matchedIn);
-    const matchedGh = line.match(githubRegex);
-    if (matchedGh) links.push(...matchedGh);
-  }
-
-  // Name is typically the very first substantial line
-  const nameCandidate = lines[0].replace(/[#*•_]/g, "").trim();
-  const titleCandidate = lines.length > 1 && lines[1].length < 60 && !lines[1].includes("@") ? lines[1] : "";
-
-  // Section Headers Keywords
-  const sectionKeywords = [
-    { key: "summary", es: "Resumen Profesional", en: "Professional Summary", fr: "Profil Professionnel", pt: "Resumo Profissional", match: /^(resumen|perfil|summary|profile|about me|sobre mí|sobre mim|profil)/i },
-    { key: "experience", es: "Experiencia Laboral", en: "Work Experience", fr: "Expérience Professionnelle", pt: "Experiência Profissional", match: /^(experiencia|work experience|employment|trayectoria|historique|experiência)/i },
-    { key: "skills", es: "Habilidades & Competencias", en: "Core Skills", fr: "Compétences", pt: "Habilidades & Competências", match: /^(habilidades|skills|competencias|tecnologías|technologies|compétences)/i },
-    { key: "education", es: "Educación & Certificaciones", en: "Education & Certifications", fr: "Formation & Diplômes", pt: "Educação & Certificações", match: /^(educaci[oó]n|education|formaci[oó]n|estudios|diplômes|educação)/i },
-    { key: "projects", es: "Proyectos Destacados", en: "Key Projects", fr: "Projets", pt: "Projetos", match: /^(proyectos|projects|portfolio|portafolio|projets)/i },
-    { key: "languages", es: "Idiomas", en: "Languages", fr: "Langues", pt: "Idiomas", match: /^(idiomas|languages|langues)/i },
-  ];
-
-  const langKey = targetLanguage.toLowerCase().startsWith("es") ? "es" : targetLanguage.toLowerCase().startsWith("fr") ? "fr" : targetLanguage.toLowerCase().startsWith("pt") ? "pt" : "en";
-
-  const formattedOutput: string[] = [];
-
-  // Add Header
-  formattedOutput.push(`# ${nameCandidate}`);
-  if (titleCandidate) {
-    formattedOutput.push(`**${titleCandidate}**`);
-  }
-
-  const contacts: string[] = [];
-  if (emails.length > 0) contacts.push(`✉️ ${emails[0]}`);
-  if (phones.length > 0) contacts.push(`📞 ${phones[0]}`);
-  if (links.length > 0) contacts.push(`🔗 ${links[0]}`);
-  if (contacts.length > 0) {
-    formattedOutput.push(contacts.join(" | "));
-  }
-
-  let currentSection = "";
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Check if line matches section header
-    const matchedSec = sectionKeywords.find((s) => s.match.test(line));
-    if (matchedSec) {
-      currentSection = matchedSec.key;
-      formattedOutput.push(`\n## ${matchedSec[langKey as "es" | "en" | "fr" | "pt"]}`);
-      continue;
-    }
-
-    // Format list items
-    if (/^[•\-\*\+]\s*/.test(line)) {
-      const cleanBullet = line.replace(/^[•\-\*\+]\s*/, "").trim();
-      formattedOutput.push(`- ${cleanBullet}`);
-    } else if (line.length > 0 && currentSection) {
-      if (line.length < 65 && (line.includes("20") || line.includes("19") || line.includes("Present") || line.includes("Actualidad"))) {
-        formattedOutput.push(`\n### ${line}`);
-      } else {
-        formattedOutput.push(line);
-      }
-    }
-  }
-
-  return cleanMarkdownSpacing(formattedOutput.join("\n\n"));
-}
-
 export async function POST(req: Request) {
   try {
     const supabase = await createClient();
@@ -137,6 +61,12 @@ export async function POST(req: Request) {
 
     if (userError || !user) {
       return new NextResponse("Unauthorized", { status: 401 });
+    }
+
+    if (!checkParseRateLimit(user.id)) {
+      return new NextResponse("Too many resume parsing requests. Please wait a few minutes.", {
+        status: 429,
+      });
     }
 
     // 2. Extract and Validate File from FormData
@@ -201,60 +131,9 @@ export async function POST(req: Request) {
     const userKeys = parseStoredUserKeys(profile?.byok_key);
 
     const autoTranslate = formData.get("autoTranslate") === "true";
-    const targetLanguage = (formData.get("targetLanguage") as string) || "Spanish";
+    const targetLanguage = normalizeOutputLanguage(formData.get("targetLanguage"), "Spanish");
 
-    const languageInstruction = autoTranslate
-      ? `CRITICAL TRANSLATION MANDATE:
-- Target Output Language: ${targetLanguage.toUpperCase()}.
-- You MUST translate and adapt EVERYTHING (job titles, descriptions, achievements, responsibilities, section headers, technical summaries) COMPLETELY and STRICTLY into ${targetLanguage}.
-- Absolutely NO untranslated source text (e.g. if target is Spanish, translate "Software Engineer" to "Ingeniero de Software", "Lead Backend" to "Líder Backend", "Developed REST APIs" to "Desarrollé APIs REST", etc.).
-- Maintain pristine grammar, spelling, and professional vocabulary in ${targetLanguage}.`
-      : `LANGUAGE REQUIREMENT: Maintain the original language of the document.`;
-
-    const parsingInstruction = `You are an elite career strategist and executive resume architect.
-Your task is to transform and structure this raw resume into a pristine, executive-level Master Resume in clean GitHub Flavored Markdown.
-
-${languageInstruction}
-
-STRUCTURE & FORMATTING SPECIFICATIONS:
-1. Header:
-# [Full Name]
-**[Current / Target Professional Role or Title]**
-📍 [Location] | ✉️ [Email] | 📞 [Phone] | 🔗 [LinkedIn / Portfolio]
-
-2. Professional Summary:
-## ${targetLanguage === "Spanish" ? "Resumen Profesional" : targetLanguage === "French" ? "Profil Professionnel" : targetLanguage === "Portuguese" ? "Resumo Profissional" : "Professional Summary"}
-[A compelling 3-4 sentence narrative highlighting core expertise, years of experience, unique strengths, and major impact.]
-
-3. Work Experience (reverse chronological, highly detailed):
-## ${targetLanguage === "Spanish" ? "Experiencia Laboral" : targetLanguage === "French" ? "Expérience Professionnelle" : targetLanguage === "Portuguese" ? "Experiência Profissional" : "Work Experience"}
-### [Job Title] — [Company Name]
-*[Location or Remote] • [Start Month/Year] – [End Month/Year or Present]*
-- [Action-driven, quantified achievement or key responsibility]
-- [Major milestone, system designed, or measurable business outcome]
-- **Tech/Tools:** [Key technologies utilized in this role]
-
-4. Core & Technical Skills:
-## ${targetLanguage === "Spanish" ? "Habilidades Técnicas & Competencias" : targetLanguage === "French" ? "Compétences Techniques" : targetLanguage === "Portuguese" ? "Habilidades Técnicas" : "Technical & Core Skills"}
-- **[Category 1, e.g. Lenguajes & Frameworks]:** [Item 1, Item 2, Item 3]
-- **[Category 2, e.g. Cloud & Infraestructura]:** [Item 1, Item 2, Item 3]
-- **[Category 3, e.g. Herramientas & Metodologías]:** [Item 1, Item 2, Item 3]
-
-5. Education & Certifications:
-## ${targetLanguage === "Spanish" ? "Educación & Certificaciones" : targetLanguage === "French" ? "Formation & Certifications" : targetLanguage === "Portuguese" ? "Educação & Certificações" : "Education & Certifications"}
-- **[Degree / Title]** — [University / Institution], *[Year]*
-- **[Certification Name]** — [Issuing Entity], *[Year]*
-
-6. Languages & Projects (if present):
-## ${targetLanguage === "Spanish" ? "Idiomas & Proyectos Destacados" : targetLanguage === "French" ? "Langues & Projets" : targetLanguage === "Portuguese" ? "Idiomas & Projetos" : "Languages & Key Projects"}
-- **[Language]:** [Proficiency Level]
-- **[Project Name]:** [Brief description and link/impact]
-
-CRITICAL FORMATTING & SPACING RULES:
-- Separate distinct sections and jobs with a single blank line. Do not create huge empty gaps.
-- Do NOT abbreviate or truncate past roles or accomplishments.
-- Clean up any raw PDF artifacts, broken lines, weird spacing, or misplaced punctuation.
-- Output ONLY the clean markdown resume text. Do NOT include introductory greetings or closing notes.`;
+    const parsingInstruction = buildResumeParsingPrompt({ autoTranslate, targetLanguage });
 
     // 5. Multi-Provider AI Cascade Runner
     // EXACT ORDER (Groq first — most reliable free quota):
@@ -264,11 +143,10 @@ CRITICAL FORMATTING & SPACING RULES:
     // 4th-8th: OpenRouter free-tier (Nemotron Ultra/Super, Gemma 26B, Inkling, GLM 5.2)
     // Tier 3 local fallback (formatRawResumeTextLocally) runs if every candidate fails.
     let structuredResumeText = "";
-    let lastAiError: string | null = null;
 
     const aiCandidates: Array<{
       name: string;
-      getModel: () => any;
+      getModel: () => LanguageModel;
       canMultimodalPdf?: boolean;
     }> = [];
 
@@ -414,9 +292,9 @@ CRITICAL FORMATTING & SPACING RULES:
             break;
           }
         }
-      } catch (candidateErr: any) {
-        console.warn(`Candidate ${candidate.name} failed:`, candidateErr?.message || candidateErr);
-        lastAiError = candidateErr?.message || "AI error";
+      } catch (candidateErr: unknown) {
+        const message = candidateErr instanceof Error ? candidateErr.message : String(candidateErr);
+        console.warn(`Candidate ${candidate.name} failed:`, message);
       }
     }
 
@@ -430,16 +308,14 @@ CRITICAL FORMATTING & SPACING RULES:
     }
 
     // If AI failed or no keys configured, format locally into clean markdown structure
-    if (rawExtractedText && rawExtractedText.trim().length > 20) {
-      const formattedLocalResume = formatRawResumeTextLocally(rawExtractedText, targetLanguage);
+    if (rawExtractedText && rawExtractedText.trim().length > 0) {
+      const formattedLocalResume = formatRawResumeTextLocally(rawExtractedText);
 
       return NextResponse.json({
         success: true,
         resumeText: formattedLocalResume,
         aiStructured: false,
-        warning: lastAiError
-          ? "Currículum transcrito y estructurado localmente. Para traducción y pulido profundo por IA, conecta tu clave en Ajustes > Avanzado."
-          : undefined,
+        warning: getLocalResumeWarning(targetLanguage),
       });
     }
 
@@ -447,10 +323,10 @@ CRITICAL FORMATTING & SPACING RULES:
       "No se pudo extraer texto del archivo subido. Asegúrate de que el documento no sea una imagen escaneada vacía.",
       { status: 422 }
     );
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Resume parsing fatal error:", error);
     return new NextResponse(
-      "Error al procesar el archivo: " + (error.message || "Verifica el formato del documento."),
+      "No se pudo procesar el archivo. Verifica el formato del documento e inténtalo de nuevo.",
       { status: 500 }
     );
   }

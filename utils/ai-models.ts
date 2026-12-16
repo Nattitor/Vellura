@@ -1,4 +1,4 @@
-export type AIProviderId = "google" | "openai" | "anthropic" | "deepseek" | "openrouter" | "groq";
+export type AIProviderId = "google" | "openai" | "anthropic" | "deepseek" | "openrouter" | "groq" | "custom";
 
 export interface AIModelDefinition {
   id: string;
@@ -6,6 +6,8 @@ export interface AIModelDefinition {
   provider: AIProviderId;
   description: string;
   isFree?: boolean;
+  // Platform funding policy is separate from a provider's advertised zero price.
+  platformAvailable?: boolean;
   badge?: string;
   recommendedFor?: "speed" | "reasoning" | "creative";
 }
@@ -23,50 +25,58 @@ export const AI_PROVIDERS: Record<AIProviderId, AIProviderDefinition> = {
   google: {
     id: "google",
     name: "Google Gemini",
-    description: "Modelos Gemini 3.x y Gemma 4 de Google DeepMind.",
-    iconColor: "text-amethyst-glow",
+    description: "Gemini 3.x and Gemma 4 models by Google DeepMind.",
+    iconColor: "text-foreground",
     placeholder: "AIzaSy...",
     helpUrl: "https://aistudio.google.com/app/apikey"
   },
   openai: {
     id: "openai",
     name: "OpenAI",
-    description: "Familia GPT-5.6 (Sol, Luna, Terra) de OpenAI.",
-    iconColor: "text-emerald-400",
+    description: "GPT-5.6 family by OpenAI.",
+    iconColor: "text-foreground",
     placeholder: "sk-proj-...",
     helpUrl: "https://platform.openai.com/api-keys"
   },
   anthropic: {
     id: "anthropic",
     name: "Anthropic Claude",
-    description: "Modelos Claude 5 (Opus 5, Sonnet 5, Fable 5).",
-    iconColor: "text-amber-400",
+    description: "Claude 5 family by Anthropic.",
+    iconColor: "text-foreground",
     placeholder: "sk-ant-...",
     helpUrl: "https://console.anthropic.com/settings/keys"
   },
   deepseek: {
     id: "deepseek",
     name: "DeepSeek",
-    description: "DeepSeek V4 Pro, Flash y V3.2.",
-    iconColor: "text-cyan-400",
+    description: "DeepSeek V4 and V3.2 models.",
+    iconColor: "text-foreground",
     placeholder: "sk-...",
     helpUrl: "https://platform.deepseek.com/api_keys"
   },
   openrouter: {
     id: "openrouter",
     name: "OpenRouter",
-    description: "Acceso unificado a más de 400 modelos y modelos libres.",
-    iconColor: "text-violet-400",
+    description: "Unified access to 400+ hosted models.",
+    iconColor: "text-foreground",
     placeholder: "sk-or-v1-...",
     helpUrl: "https://openrouter.ai/keys"
   },
   groq: {
     id: "groq",
     name: "Groq",
-    description: "Inferencia ultrarrápida en hardware LPU, tier gratis sin tarjeta.",
-    iconColor: "text-orange-400",
+    description: "Low-latency inference with a free tier.",
+    iconColor: "text-foreground",
     placeholder: "gsk_...",
     helpUrl: "https://console.groq.com/keys"
+  },
+  custom: {
+    id: "custom",
+    name: "Custom API",
+    description: "Your own OpenAI-compatible Chat Completions HTTPS endpoint.",
+    iconColor: "text-foreground",
+    placeholder: "API key",
+    helpUrl: ""
   }
 };
 
@@ -258,40 +268,46 @@ export const MODEL_DESCRIPTIONS: Record<string, Record<string, string>> = {
 
 export const PROVIDER_DESCRIPTIONS: Record<AIProviderId, Record<string, string>> = {
   google: {
-    English: "Gemini 3.x and Gemma 4 models by Google DeepMind.",
-    Spanish: "Modelos Gemini 3.x y Gemma 4 de Google DeepMind.",
-    French: "Modèles Gemini 3.x et Gemma 4 de Google DeepMind.",
-    Portuguese: "Modelos Gemini 3.x e Gemma 4 do Google DeepMind.",
+    English: "Google AI models.",
+    Spanish: "Modelos de IA de Google.",
+    French: "Modèles d’IA de Google.",
+    Portuguese: "Modelos de IA do Google.",
   },
   openai: {
-    English: "GPT-5.6 family (Sol, Luna, Terra) by OpenAI.",
-    Spanish: "Familia GPT-5.6 (Sol, Luna, Terra) de OpenAI.",
-    French: "Famille GPT-5.6 (Sol, Luna, Terra) d'OpenAI.",
-    Portuguese: "Família GPT-5.6 (Sol, Luna, Terra) da OpenAI.",
+    English: "OpenAI models.",
+    Spanish: "Modelos de OpenAI.",
+    French: "Modèles d’OpenAI.",
+    Portuguese: "Modelos da OpenAI.",
   },
   anthropic: {
-    English: "Claude 5 models (Opus 5, Sonnet 5, Fable 5).",
-    Spanish: "Modelos Claude 5 (Opus 5, Sonnet 5, Fable 5).",
-    French: "Modèles Claude 5 (Opus 5, Sonnet 5, Fable 5).",
-    Portuguese: "Modelos Claude 5 (Opus 5, Sonnet 5, Fable 5).",
+    English: "Anthropic Claude models.",
+    Spanish: "Modelos Claude de Anthropic.",
+    French: "Modèles Claude d’Anthropic.",
+    Portuguese: "Modelos Claude da Anthropic.",
   },
   deepseek: {
-    English: "DeepSeek V4 Pro, Flash, and V3.2 models.",
-    Spanish: "Modelos DeepSeek V4 Pro, Flash y V3.2.",
-    French: "Modèles DeepSeek V4 Pro, Flash et V3.2.",
-    Portuguese: "Modelos DeepSeek V4 Pro, Flash e V3.2.",
+    English: "DeepSeek models.",
+    Spanish: "Modelos de DeepSeek.",
+    French: "Modèles de DeepSeek.",
+    Portuguese: "Modelos da DeepSeek.",
   },
   openrouter: {
-    English: "Unified access to 400+ models and free endpoints.",
-    Spanish: "Acceso unificado a más de 400 modelos y modelos libres.",
-    French: "Accès unifié à plus de 400 modèles et endpoints gratuits.",
-    Portuguese: "Acesso unificado a mais de 400 modelos e opções gratuitas.",
+    English: "Unified access to models from multiple providers.",
+    Spanish: "Acceso unificado a modelos de distintos proveedores.",
+    French: "Accès unifié à des modèles de plusieurs fournisseurs.",
+    Portuguese: "Acesso unificado a modelos de vários provedores.",
   },
   groq: {
-    English: "Ultra-fast inference on LPU hardware, free tier with no credit card.",
-    Spanish: "Inferencia ultrarrápida en hardware LPU, tier gratis sin tarjeta.",
-    French: "Inférence ultra-rapide sur matériel LPU, offre gratuite sans carte bancaire.",
-    Portuguese: "Inferência ultrarrápida em hardware LPU, plano gratuito sem cartão.",
+    English: "Fast inference with Groq models.",
+    Spanish: "Inferencia rápida con modelos de Groq.",
+    French: "Inférence rapide avec les modèles Groq.",
+    Portuguese: "Inferência rápida com modelos da Groq.",
+  },
+  custom: {
+    English: "Your configured custom API models.",
+    Spanish: "Tus modelos de API personalizada configurados.",
+    French: "Vos modèles d’API personnalisée configurés.",
+    Portuguese: "Seus modelos de API personalizada configurados.",
   },
 };
 
@@ -312,6 +328,8 @@ export function getProviderDescription(providerId: AIProviderId, lang: string = 
   return AI_PROVIDERS[providerId]?.description || "";
 }
 
+// Emergency fallback and curated metadata/platform-access policy, NOT the live catalog.
+// Discovery replaces each provider's list; old IDs are not merged back into a successful refresh.
 export const AI_MODELS: AIModelDefinition[] = [
   // Google Gemini & Gemma
   {

@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useState, useRef, useEffect, Suspense } from "react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCompletion } from "@ai-sdk/react";
-import ReactMarkdown from "react-markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -13,34 +13,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { 
-  Copy, 
-  Check, 
-  Download,
-  Sparkles, 
-  Loader2, 
-  Zap, 
-  Search, 
-  Brain, 
-  PenTool, 
-  MessageSquare, 
-  Gauge, 
-  Wand2, 
-  FileText, 
-  Sliders, 
-  Cpu, 
+import {
+  Feather,
+  Loader2,
   Maximize2,
-  Info,
-  ChevronRight,
+  SlidersHorizontal,
   KeyRound,
-  Key,
-  RotateCcw,
   AlertTriangle,
+  RotateCcw,
+  Square,
+  CheckCircle2,
+  FileWarning,
   ShieldCheck,
+  ArrowLeft,
 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
 import {
   Dialog,
   DialogContent,
@@ -51,36 +38,140 @@ import {
 import { useLanguage } from "@/components/providers/language-provider";
 import { analyzeJobDescription, JdFeedbackBox } from "@/utils/validation/job-description";
 import { useQuota } from "@/components/providers/quota-provider";
-import { AI_MODELS, AIProviderId, DEFAULT_SPEED_MODEL, AI_PROVIDERS } from "@/utils/ai-models";
+import { AIProviderId, AI_PROVIDERS } from "@/utils/ai-models";
+import { useModelCatalog } from "@/components/providers/model-catalog-provider";
+import { getModelCatalogCopy } from "@/utils/i18n/model-catalog-copy";
 import { ModelSelectionDrawer } from "@/components/dashboard/ModelSelectionDrawer";
+import { LetterSheet } from "@/components/dashboard/LetterSheet";
+import AtelierSheet from "./AtelierSheet";
+import { OfferHeading } from "./OfferHeading";
 import { stripMetadataComments, extractCompanyAndRole } from "@/utils/extract-company";
 import { getModelDisplayInfo } from "@/utils/model-display";
 import { exportDocumentToPDF } from "@/lib/pdf";
+import { updateProfile } from "@/app/actions/profile";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
+import { saveDocumentRevision, getDocumentRevisions } from "@/app/actions/documents";
+import type { DocumentRevision } from "@/utils/document-revisions";
+import { useDocumentAutosave, type DocumentIdentity } from "@/hooks/use-document-autosave";
+import { DocumentRevisionControls } from "@/components/dashboard/DocumentRevisionControls";
+import { getDocumentCopy } from "@/utils/i18n/document-copy";
+import {
+  buildOriginalDraftHref,
+  getWorkspaceDraftKey,
+  getWorkspaceSessionStorage,
+  hasSavedWorkspaceDraft,
+  normalizeOfferId,
+  OFFER_PARAM_NAME,
+  readWorkspaceDraft,
+  writeWorkspaceDraft,
+} from "@/utils/workspace-draft";
 
-export function GenerateWorkspace({
-  configuredProviders = [],
-}: {
+const OUTPUT_LANG_OPTIONS = [
+  { value: "Spanish", code: "ES", label: "Español" },
+  { value: "English", code: "EN", label: "English" },
+  { value: "French", code: "FR", label: "Français" },
+  { value: "Portuguese", code: "PT", label: "Português" },
+] as const;
+
+export interface GenerateWorkspaceProps {
+  draftScope?: string;
   configuredProviders?: string[];
+  hasResume?: boolean;
+}
+
+export function GenerateWorkspace(props: GenerateWorkspaceProps) {
+  return (
+    <Suspense fallback={<div className="w-full max-w-6xl mx-auto min-h-[320px]" aria-hidden="true" />}>
+      <GenerateWorkspaceBoundary {...props} />
+    </Suspense>
+  );
+}
+
+function GenerateWorkspaceBoundary({
+  draftScope = "local-preview",
+  configuredProviders = [],
+  hasResume = true,
+}: GenerateWorkspaceProps) {
+  const pathname = usePathname() || "/dashboard";
+  const searchParams = useSearchParams();
+  const activeOfferId = normalizeOfferId(searchParams.get(OFFER_PARAM_NAME));
+  const workspaceKey = getWorkspaceDraftKey(draftScope, activeOfferId);
+  const returnHref = buildOriginalDraftHref(pathname, searchParams);
+
+  return (
+    <GenerateWorkspaceInner
+      key={workspaceKey}
+      draftScope={draftScope}
+      activeOfferId={activeOfferId}
+      draftStorageKey={workspaceKey}
+      returnHref={returnHref}
+      configuredProviders={configuredProviders}
+      hasResume={hasResume}
+    />
+  );
+}
+
+function GenerateWorkspaceInner({
+  draftScope,
+  activeOfferId,
+  draftStorageKey,
+  returnHref,
+  configuredProviders: configuredProvidersProp = [],
+  hasResume = true,
+}: {
+  draftScope: string;
+  activeOfferId: string | null;
+  draftStorageKey: string;
+  returnHref: string;
+  configuredProviders?: string[];
+  hasResume?: boolean;
 }) {
-  const { t, language } = useLanguage();
+  const { t, language, outputLanguage, setOutputLanguage } = useLanguage();
+  const documentCopy = getDocumentCopy(language);
+  const { models: catalogModels, configuredProviders: catalogConfiguredProviders, error: catalogError } =
+    useModelCatalog();
+  const configuredProviders = catalogConfiguredProviders ?? configuredProvidersProp;
+  const copy = (key: Parameters<typeof getModelCatalogCopy>[1]) =>
+    getModelCatalogCopy(language, key);
   const router = useRouter();
   const { dailyLimit, decrementLimit } = useQuota();
+
   const [tone, setTone] = useState("professional");
   const [modelPref, setModelPref] = useState<"speed" | "reasoning">("speed");
   const [jobDescription, setJobDescription] = useState("");
+  const [editedContent, setEditedContent] = useState<string | null>(null);
+  const [documentIdentity, setDocumentIdentity] = useState<DocumentIdentity | null>(null);
+  const documentIdentityRef = useRef<DocumentIdentity | null>(null);
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const pendingDocument = useRef<{ id: string; outputLanguage: string; model: string | null } | null>(null);
+  const generationLock = useRef(false);
+  const [documentLanguage, setDocumentLanguage] = useState(outputLanguage);
+  const [documentTitle, setDocumentTitle] = useState("");
+  const [previousDraft, setPreviousDraft] = useState<{
+    content: string;
+    document: DocumentIdentity | null;
+    language: string;
+    model: string | null;
+    title: string;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [isExpandModalOpen, setIsExpandModalOpen] = useState(false);
-  // F2 mobile: the (i) tooltip is hover-only on desktop — on touch it toggles by tap.
-  const [showContextTip, setShowContextTip] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [loadingStep, setLoadingStep] = useState(0);
   const [apiError, setApiError] = useState<string | null>(null);
-  // Populated from the `X-AI-Model` response header once the backend has
-  // established a live stream, so the UI reflects the model actually used
-  // instead of assuming the first candidate in the cascade always wins.
   const [actualModel, setActualModel] = useState<string | null>(null);
+  const [isDownloadingPDF, setIsDownloadingPDF] = useState(false);
+  const [storageError, setStorageError] = useState<"read" | "write" | "missing-offer" | null>(null);
+  const [hasOriginalDraft, setHasOriginalDraft] = useState(false);
+  const missingOfferOnMountRef = useRef(false);
+  const readErrorOnMountRef = useRef(false);
+  const storageErrorRef = useRef<"read" | "write" | "missing-offer" | null>(null);
 
-  // Expert Mode State
+  const updateStorageError = (next: "read" | "write" | "missing-offer" | null) => {
+    storageErrorRef.current = next;
+    setStorageError(next);
+  };
+
+  // Advanced / BYOK engine state (hidden from default view unless active)
   const [isExpertMode, setIsExpertMode] = useState(false);
   const [expertProvider, setExpertProvider] = useState<AIProviderId>("google");
   const [expertModel, setExpertModel] = useState<string>("gemini-3.1-pro-preview");
@@ -88,10 +179,111 @@ export function GenerateWorkspace({
   const [customDirectives, setCustomDirectives] = useState<string>("");
 
   const outputRef = useRef<HTMLDivElement>(null);
-  // F2 mobile: floating CTA mirror — only visible while the real submit
-  // button is scrolled out of view (IntersectionObserver, no overlap).
   const submitWrapRef = useRef<HTMLDivElement>(null);
   const [showFloatingCta, setShowFloatingCta] = useState(false);
+
+  // Restore current scoped draft (or isolated reused-offer draft) safely after mount
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      try {
+        const storage = getWorkspaceSessionStorage();
+        const readResult = readWorkspaceDraft(storage, draftStorageKey);
+
+        if (!readResult.ok) {
+          readErrorOnMountRef.current = true;
+          updateStorageError("read");
+        } else if (readResult.draft) {
+          const parsed = readResult.draft;
+          if (
+            activeOfferId &&
+            parsed.reusedFromOfferId &&
+            parsed.reusedFromOfferId !== activeOfferId
+          ) {
+            missingOfferOnMountRef.current = true;
+            updateStorageError("missing-offer");
+          } else {
+            setJobDescription(parsed.jobDescription);
+            setTone(parsed.tone);
+            if (parsed.editedContent.trim()) {
+              setEditedContent(parsed.editedContent);
+              if (parsed.document) {
+                setDocumentIdentity(parsed.document);
+                documentIdentityRef.current = parsed.document;
+              }
+            }
+            if (parsed.documentLanguage) setDocumentLanguage(parsed.documentLanguage);
+            setDocumentTitle(parsed.documentTitle);
+            setActualModel(parsed.model);
+          }
+        } else if (activeOfferId) {
+          missingOfferOnMountRef.current = true;
+          updateStorageError("missing-offer");
+        }
+
+        if (activeOfferId) {
+          setHasOriginalDraft(hasSavedWorkspaceDraft(storage, draftScope));
+        }
+      } finally {
+        setDraftHydrated(true);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [draftStorageKey, draftScope, activeOfferId]);
+
+  // Persist current draft cleanly within its isolated scope
+  useEffect(() => {
+    if (!draftHydrated) return;
+    const hasAnyContent = Boolean(jobDescription.trim() || (editedContent ?? "").trim());
+    if ((readErrorOnMountRef.current || (activeOfferId && missingOfferOnMountRef.current)) && !hasAnyContent) {
+      return;
+    }
+
+    const storage = getWorkspaceSessionStorage();
+    const writeResult = writeWorkspaceDraft(storage, draftStorageKey, {
+      jobDescription,
+      tone,
+      editedContent: editedContent ?? "",
+      document: documentIdentity,
+      documentLanguage: editedContent?.trim() ? documentLanguage : null,
+      documentTitle,
+      model: actualModel,
+      reusedFromOfferId: activeOfferId,
+    });
+
+    let nextError: "read" | "write" | "missing-offer" | null | undefined;
+    if (!writeResult.ok) {
+      if (storageErrorRef.current !== "read") {
+        nextError = "write";
+      }
+    } else {
+      missingOfferOnMountRef.current = false;
+      readErrorOnMountRef.current = false;
+      if (
+        storageErrorRef.current === "write" ||
+        (storageErrorRef.current === "read" && hasAnyContent) ||
+        (storageErrorRef.current === "missing-offer" && hasAnyContent)
+      ) {
+        nextError = null;
+      }
+    }
+
+    if (nextError !== undefined && nextError !== storageErrorRef.current) {
+      const targetError = nextError;
+      const raf = requestAnimationFrame(() => updateStorageError(targetError));
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [
+    jobDescription,
+    tone,
+    editedContent,
+    documentIdentity,
+    documentLanguage,
+    documentTitle,
+    actualModel,
+    draftHydrated,
+    draftStorageKey,
+    activeOfferId,
+  ]);
 
   useEffect(() => {
     const el = submitWrapRef.current;
@@ -123,29 +315,23 @@ export function GenerateWorkspace({
     ) {
       try {
         const parsed = JSON.parse(trimmed);
-        return parsed.error?.message || parsed.message || parsed.error || "Error de cuota o clave API en el proveedor.";
+        return parsed.error?.message || parsed.message || parsed.error || t.workspace.byokRawGenericError;
       } catch {
         if (trimmed.includes("insufficient_quota")) {
-          return "Tu cuenta del proveedor de IA ha excedido su cuota o saldo disponible (insufficient_quota). Por favor verifica tu saldo en la consola del proveedor o cambia de modelo.";
+          return t.workspace.byokRawQuotaError;
         }
-        return "Error al generar con la clave API del proveedor.";
+        return t.workspace.byokRawGenericError;
       }
     }
     return null;
   };
 
-  // A generation is strictly using BYOK (unlimited) ONLY when in Expert Mode with the corresponding key connected
   const isUsingOwnKey = isExpertMode && configuredProviders.includes(expertProvider);
 
-  const {
-    completion,
-    complete,
-    isLoading,
-    error,
-  } = useCompletion({
+  const { completion, complete, stop, isLoading, setCompletion } = useCompletion({
     api: "/api/generate",
-    body: { 
-      tone: toneLabels[tone] || tone, 
+    body: {
+      tone: toneLabels[tone] || tone,
       modelPreference: isExpertMode ? "expert" : modelPref,
       expertModelId: isExpertMode ? expertModel : undefined,
       expertProviderId: isExpertMode ? expertProvider : undefined,
@@ -153,22 +339,22 @@ export function GenerateWorkspace({
       customDirectives: isExpertMode ? customDirectives : undefined,
     },
     streamProtocol: "text",
-    // Intercept the raw fetch response to read the `X-AI-Model` header the
-    // backend attaches once it establishes a live stream with a candidate.
     fetch: async (input, init) => {
       const response = await fetch(input, init);
-      const usedModel = response.headers.get("X-AI-Model");
-      if (usedModel) {
-        setActualModel(usedModel);
-      }
+      const documentId = response.headers.get("X-Document-ID");
+      pendingDocument.current = response.ok && documentId ? {
+        id: documentId,
+        outputLanguage: response.headers.get("X-Document-Language") || outputLanguage,
+        model: response.headers.get("X-AI-Model"),
+      } : null;
       return response;
     },
     onFinish: (_prompt, comp) => {
-      const cleanComp = comp ? comp.replace(/<!--[\s\S]*?-->/g, "").trim() : "";
+      const cleanComp = stripMetadataComments(comp);
       if (!cleanComp || cleanComp.length < 150) {
         const errorMsg = isUsingOwnKey
-          ? (t.workspace.byokQuotaErrorDesc || "El proveedor de IA no devolvió contenido suficiente o canceló la generación (posible falta de saldo o cuota en tu clave API).")
-          : (t.workspace.serverOverloadDesc || "La generación se interrumpió o los servidores de IA están sobrecargados. Tus intentos diarios gratuitos no fueron descontados.");
+          ? t.workspace.byokQuotaErrorDesc
+          : t.workspace.serverOverloadDesc;
         setApiError(errorMsg);
         toast.error(errorMsg, { duration: 10000 });
         return;
@@ -180,88 +366,235 @@ export function GenerateWorkspace({
         return;
       }
       setApiError(null);
+      setEditedContent(cleanComp);
+      const committed = pendingDocument.current;
+      const identity: DocumentIdentity | null = committed ? {
+        id: committed.id, revision: 1, content: cleanComp, outputLanguage: normalizeOutputLanguage(committed.outputLanguage),
+      } : null;
+      documentIdentityRef.current = identity;
+      setDocumentIdentity(identity);
+      setDocumentLanguage(committed?.outputLanguage || outputLanguage);
+      setDocumentTitle(extractCompanyAndRole(jobDescription, comp));
+      setActualModel(committed?.model || null);
+      pendingDocument.current = null;
       if (!isUsingOwnKey) {
         decrementLimit();
       }
-      toast.success(t.workspace.generatedSuccess || "Document generated successfully!");
+      toast.success(t.workspace.generatedSuccess);
     },
     onError: (err) => {
-      const msg = err.message || (isUsingOwnKey ? t.workspace.byokErrorWarning : t.workspace.serverOverloadDesc) || "Failed to generate document.";
+      pendingDocument.current = null;
+      if (err.name === "AbortError") {
+        return;
+      }
+      const msg =
+        err.message ||
+        (isUsingOwnKey ? t.workspace.byokErrorWarning : t.workspace.serverOverloadDesc);
       setApiError(msg);
-      toast.error(msg, {
-        duration: 10000,
-      });
-    }
+      toast.error(msg, { duration: 10000 });
+    },
   });
 
-  const handleGenerate = async () => {
-    if (!jobDescription.trim()) {
-      toast.error(t.workspace.emptyWarning || "Please paste a job description first.");
+  const cleanStreamed = stripMetadataComments(completion);
+  const autosave = useDocumentAutosave({
+    document: documentIdentity,
+    content: editedContent ?? cleanStreamed,
+    enabled: draftHydrated && !isLoading,
+    onSaved: (saved) => {
+      documentIdentityRef.current = saved;
+      setDocumentIdentity(saved);
+    },
+  });
+
+  const handleGenerate = async (overrideDirectives?: string) => {
+    if (!draftHydrated || generationLock.current || isLoading) return;
+    if (!hasResume) {
+      toast.error(t.workspace.resumeMissingDesc);
       return;
     }
-    
+
+    if (!jobDescription.trim()) {
+      toast.error(t.workspace.emptyWarning);
+      return;
+    }
+
     if (!isUsingOwnKey && dailyLimit <= 0) {
-      toast.error(t.workspace.limitReached || "You've used your 5 generations for today.", {
+      toast.error(t.workspace.limitReached, {
         duration: 8000,
         action: {
-          label: t.workspace.checkApiKeysBtn || "Connect API Key",
+          label: t.workspace.checkApiKeysBtn,
           onClick: () => router.push("/dashboard/settings?tab=advanced"),
         },
       });
       return;
     }
 
-    setApiError(null);
-    setActualModel(null);
-
-    // Smooth scroll to output on mobile
-    if (window.innerWidth < 1024 && outputRef.current) {
-      const y = outputRef.current.getBoundingClientRect().top + window.scrollY - 20;
-      window.scrollTo({ top: y, behavior: 'smooth' });
-    }
-
+    generationLock.current = true;
     try {
-      await complete(jobDescription);
-    } catch (e: any) {
-      // Caught by onError, but also fallback record error message
-      if (e?.message) {
+      if (
+        isExpertMode &&
+        !catalogModels.some(
+          (m) =>
+            m.id === expertModel &&
+            m.provider === expertProvider &&
+            ((m.platformAvailable ?? m.isFree) || configuredProviders.includes(expertProvider))
+        )
+      ) {
+        const message = copy("unavailable");
+        setApiError(message);
+        toast.error(message);
+        return;
+      }
+      if (isLoading || (documentIdentity && !await autosave.flush())) {
+        toast.error(documentCopy.generationBlocked);
+        return;
+      }
+      const priorContent = editedContent ?? cleanStreamed;
+      if (priorContent) setPreviousDraft({
+        content: priorContent,
+        document: documentIdentityRef.current,
+        language: documentLanguage,
+        model: actualModel,
+        title: documentTitle,
+      });
+      pendingDocument.current = null;
+      setApiError(null);
+      if (window.innerWidth < 1024 && outputRef.current) {
+        const y = outputRef.current.getBoundingClientRect().top + window.scrollY - 20;
+        window.scrollTo({ top: y, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      }
+      await complete(jobDescription, {
+        body: {
+          tone: toneLabels[tone] || tone,
+          modelPreference: isExpertMode ? "expert" : modelPref,
+          expertModelId: isExpertMode ? expertModel : undefined,
+          expertProviderId: isExpertMode ? expertProvider : undefined,
+          temperature,
+          customDirectives:
+            overrideDirectives ?? (isExpertMode ? customDirectives : undefined),
+          currentDraft: overrideDirectives ? priorContent : undefined,
+        },
+      });
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name !== "AbortError" && e.message) {
         setApiError(e.message);
       }
+    } finally {
+      generationLock.current = false;
     }
   };
 
-  useEffect(() => {
-    if (isLoading) {
-      const interval = setInterval(() => {
-        setLoadingStep((s) => (s + 1) % 3);
-      }, 2500);
-      return () => clearInterval(interval);
-    } else {
-      setLoadingStep(0);
+  const handleStop = () => {
+    stop();
+    const partial = stripMetadataComments(completion);
+    if (partial) {
+      setEditedContent(partial);
+      setDocumentIdentity(null);
+      documentIdentityRef.current = null;
+      setDocumentLanguage(pendingDocument.current?.outputLanguage || outputLanguage);
+      setDocumentTitle(extractCompanyAndRole(jobDescription, completion));
     }
-  }, [isLoading]);
+    pendingDocument.current = null;
+    toast.info(t.workspace.draftStopped);
+  };
 
-  const [isDownloadingPDF, setIsDownloadingPDF] = useState(false);
+  const handleOutputLanguageChange = async (val: string | null) => {
+    if (!val) return;
+    const normalized = normalizeOutputLanguage(val, language);
+    setOutputLanguage(normalized);
+    const res = await updateProfile({ output_language: normalized });
+    if (res?.error) {
+      toast.error(t.workspace.outputLanguageError);
+    } else {
+      toast.success(t.workspace.outputLanguageSaved);
+    }
+  };
 
-  const handleCopy = () => {
-    if (!completion || activeError) return;
-    const cleanContent = completion.replace(/<!--[\s\S]*?-->/g, "").trim();
-    navigator.clipboard.writeText(cleanContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const displayedContent = isLoading ? cleanStreamed : editedContent ?? cleanStreamed;
+  const detectedStreamError = parseErrorInCompletion(completion);
+  const activeError = apiError || detectedStreamError;
+  const detectedTarget = !isLoading && documentTitle ? documentTitle :
+    displayedContent || jobDescription
+      ? extractCompanyAndRole(jobDescription, displayedContent)
+      : "";
+
+  const activeModelDisplayName = actualModel
+    ? getModelDisplayInfo(actualModel).label
+    : isExpertMode
+      ? catalogModels.find((m) => m.id === expertModel && m.provider === expertProvider)?.name ||
+        expertModel
+      : modelPref === "speed"
+        ? t.workspace.modelSpeedLabel
+        : t.workspace.modelReasoningLabel;
+
+  const recoverPreviousDraft = async () => {
+    if (!previousDraft || isLoading) return;
+    if (documentIdentity && !await autosave.flush()) {
+      toast.error(documentCopy.generationBlocked);
+      return;
+    }
+    setEditedContent(previousDraft.content);
+    documentIdentityRef.current = previousDraft.document;
+    setDocumentIdentity(previousDraft.document);
+    setDocumentLanguage(previousDraft.language);
+    setActualModel(previousDraft.model);
+    setDocumentTitle(previousDraft.title);
+    setCompletion("");
+    setApiError(null);
+    setPreviousDraft(null);
+  };
+
+  const restoreDocumentVersion = async (version: DocumentRevision) => {
+    const current = documentIdentityRef.current;
+    if (!current || isLoading || !version.outputLanguage) return false;
+    const saved = await autosave.flush();
+    let expectedRevision = documentIdentityRef.current?.revision ?? current.revision;
+    if (!saved) {
+      if (autosave.status !== "conflict") return false;
+      const latest = await getDocumentRevisions(current.id);
+      if ("error" in latest || !latest.revisions.length || !window.confirm(documentCopy.conflictRecoveryConfirm)) return false;
+      expectedRevision = Math.max(...latest.revisions.map((entry) => entry.revision));
+    }
+    const result = await saveDocumentRevision({
+      documentId: current.id,
+      content: version.content,
+      expectedRevision,
+      outputLanguage: version.outputLanguage,
+    });
+    if ("error" in result) return false;
+    setPreviousDraft({ content: editedContent ?? cleanStreamed, document: saved ? documentIdentityRef.current : null, language: documentLanguage, model: actualModel, title: documentTitle });
+    const identity: DocumentIdentity = { id: result.documentId, revision: result.revision, content: result.content, outputLanguage: result.outputLanguage };
+    documentIdentityRef.current = identity;
+    setDocumentIdentity(identity);
+    setEditedContent(result.content);
+    setDocumentLanguage(result.outputLanguage);
+    setCompletion("");
+    setApiError(null);
+    return true;
+  };
+
+  const handleCopy = async () => {
+    if (!displayedContent || activeError) return;
+    try {
+      await navigator.clipboard.writeText(displayedContent.trim());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error(t.workspace.copyError);
+    }
   };
 
   const handleDownloadPDF = async () => {
-    if (!cleanCompletion) return;
+    if (!displayedContent.trim()) return;
     try {
       setIsDownloadingPDF(true);
       await exportDocumentToPDF({
-        content: cleanCompletion,
+        content: displayedContent,
         targetName: detectedTarget || "cover-letter",
       });
-      toast.success("PDF exported successfully!");
-    } catch (error) {
-      toast.error("Failed to generate PDF");
+      toast.success(documentCopy.pdfSuccess);
+    } catch {
+      toast.error(documentCopy.pdfError);
     } finally {
       setIsDownloadingPDF(false);
     }
@@ -284,541 +617,523 @@ export function GenerateWorkspace({
     }
     setApiError(null);
     setIsDrawerOpen(false);
-    toast.success(params.isExpert ? "Modelo y parámetros actualizados" : "Modo estándar activado");
   };
 
-  const selectedModelObj = AI_MODELS.find((m) => m.id === expertModel);
+  const selectedModelObj = catalogModels.find(
+    (m) => m.id === expertModel && m.provider === expertProvider
+  );
+  const selectedModelValid =
+    !!selectedModelObj &&
+    ((selectedModelObj.platformAvailable ?? selectedModelObj.isFree) ||
+      configuredProviders.includes(expertProvider));
+
   const wordCount = jobDescription.trim() ? jobDescription.trim().split(/\s+/).length : 0;
   const charCount = jobDescription.length;
-  const detectedStreamError = parseErrorInCompletion(completion);
-  const activeError = apiError || detectedStreamError;
-  const cleanCompletion = stripMetadataComments(completion);
-
-  const generatedWordCount = useMemo(() => {
-    if (!cleanCompletion) return 0;
-    return cleanCompletion.split(/\s+/).filter(Boolean).length;
-  }, [cleanCompletion]);
-
-  const detectedTarget = useMemo(() => {
-    if (!cleanCompletion && !jobDescription) return "";
-    return extractCompanyAndRole(jobDescription, completion);
-  }, [jobDescription, completion, cleanCompletion]);
-
-  const activeModelDisplayName = useMemo(() => {
-    // Prefer the model the backend actually used (from X-AI-Model), which may
-    // differ from the requested one if the cascade fell back to another model.
-    if (actualModel) {
-      return getModelDisplayInfo(actualModel).label;
-    }
-    if (isExpertMode) {
-      const found = AI_MODELS.find((m) => m.id === expertModel);
-      return found ? found.name : expertModel;
-    }
-    return modelPref === "speed" ? t.workspace.modelSpeedLabel : t.workspace.modelReasoningLabel;
-  }, [actualModel, isExpertMode, expertModel, modelPref, t]);
+  const quotaExhausted = !isUsingOwnKey && dailyLimit <= 0;
 
   return (
-    <div className="w-full max-w-7xl mx-auto flex flex-col lg:flex-row items-stretch gap-6 lg:h-[calc(100vh-7.5rem)] lg:min-h-[640px]">
-      
-      {/* Left Column: Input Form (Full Height Symmetrical Flexbox) */}
-      <div className="w-full lg:w-1/3 flex flex-col h-full min-h-0">
-        <div className="ethereal-panel p-6 rounded-xl flex flex-col h-full min-h-0">
-          
-          {/* Header with (i) Tooltip & Drawer Trigger */}
-          <div className="relative flex items-center justify-between gap-3 mb-5 shrink-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-white tracking-tight">{t.workspace.jobContext}</h2>
-
-              {/* Sleek (i) Info Tooltip: hover on desktop, tap toggles + auto-hides */}
-              <div className="group/tooltip">
-                <button
-                  type="button"
-                  aria-label="Información de contexto"
-                  aria-expanded={showContextTip}
-                  onClick={() => {
-                    const next = !showContextTip;
-                    setShowContextTip(next);
-                    if (next) {
-                      window.setTimeout(() => setShowContextTip(false), 6000);
-                    }
-                  }}
-                  className="touch-target w-5 h-5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-help"
+    <div className="w-full max-w-6xl mx-auto flex flex-col lg:flex-row items-start gap-8 lg:gap-12 xl:gap-14">
+      {/* Left Column: Open Integrated Desk Controls */}
+      <div className="w-full lg:w-[376px] lg:shrink-0 space-y-3.5 sm:space-y-4">
+        <header className="space-y-1.5">
+          <OfferHeading
+            lang={language}
+            desktopTitle={t.workspace.jobContext}
+            reused={Boolean(activeOfferId)}
+          />
+          {activeOfferId && draftHydrated && storageError !== "read" && (
+            <div
+              role={storageError === "missing-offer" ? "alert" : "status"}
+              className="rounded-lg border border-border bg-secondary/50 px-3 py-2.5 space-y-2 text-xs leading-relaxed text-foreground"
+            >
+              <p className="text-pretty text-muted-foreground">
+                {storageError === "missing-offer"
+                  ? t.workspace.reusedOfferUnavailable
+                  : hasOriginalDraft
+                    ? t.workspace.reusedOfferActive
+                    : t.workspace.reusedOfferSeparate}
+              </p>
+              {hasOriginalDraft && (
+                <Link
+                  href={returnHref}
+                  className="inline-flex min-h-11 items-center gap-1.5 font-medium text-primary hover:underline underline-offset-4"
                 >
-                  <Info className="w-4 h-4" />
-                </button>
-                {showContextTip && (
-                  <button
-                    type="button"
-                    aria-hidden
-                    tabIndex={-1}
-                    onClick={() => setShowContextTip(false)}
-                    className="fixed inset-0 z-40 cursor-default bg-transparent"
-                  />
-                )}
-                <div className={`absolute left-0 right-0 sm:left-0 sm:right-auto top-full mt-2 ${showContextTip ? "block" : "hidden"} group-hover/tooltip:block sm:w-64 p-2.5 bg-zinc-950/95 border border-white/15 rounded-xl text-[11px] text-zinc-300 shadow-2xl z-50 backdrop-blur-md leading-relaxed animate-in fade-in zoom-in-95 duration-150 pointer-events-none`}>
-                  {t.workspace.jobContextDesc}
-                </div>
-              </div>
+                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.workspace.backToOriginalDraft}</span>
+                </Link>
+              )}
             </div>
+          )}
+          {(storageError === "read" || storageError === "write") && (
+            <p
+              role="status"
+              className="flex items-start gap-1.5 text-xs leading-snug text-amber-800 dark:text-amber-300 text-pretty"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                {storageError === "read"
+                  ? t.workspace.draftStorageReadError
+                  : t.workspace.draftStorageWriteError}
+              </span>
+            </p>
+          )}
+          {catalogError && (
+            <p
+              role="status"
+              className="flex items-start gap-1.5 text-xs leading-snug text-amber-800 dark:text-amber-300 text-pretty"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                {catalogError === "catalog-unavailable"
+                  ? copy("catalogUnavailable")
+                  : copy("fallback")}
+              </span>
+            </p>
+          )}
+        </header>
 
-            {/* Expert Mode Drawer Trigger Pill */}
+        {/* Primary Input: Job Description */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="job-description" className="text-xs font-medium text-foreground">
+              {t.workspace.jobDescriptionLabel}
+            </label>
             <button
               type="button"
-              onClick={() => setIsDrawerOpen(true)}
-              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
-                isExpertMode
-                  ? "bg-cyan-500/15 border-cyan-400/50 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.2)]"
-                  : "bg-zinc-900/60 border-white/10 text-zinc-400 hover:text-white hover:border-white/20"
-              }`}
+              onClick={() => setIsExpandModalOpen(true)}
+              className="min-h-11 px-2.5 -mr-2.5 text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Cpu className="w-3.5 h-3.5 shrink-0" />
-              <span className="whitespace-nowrap">{isExpertMode ? "Modo Experto (BYOK)" : t.workspace.expertMode}</span>
+              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.workspace.expand}</span>
             </button>
           </div>
 
-          {/* Form Middle Section */}
-          <div className="space-y-4 flex-1 flex flex-col min-h-0">
-            
-            {/* Tone Selector */}
-            <div className="space-y-1.5 shrink-0">
-              <label className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-amethyst-glow" />
-                {t.workspace.toneLabel}
-              </label>
-              <Select value={tone} onValueChange={(val) => val && setTone(val)}>
-                <SelectTrigger className="w-full h-12 bg-zinc-900/50 border-white/10 text-white text-base sm:text-sm focus:ring-amethyst-glow transition-all">
-                  <SelectValue placeholder={t.workspace.toneSelectPlaceholder}>
-                    {toneLabels[tone] || t.workspace.toneProfessional}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent className="bg-zinc-950 border-white/10 text-white z-[100]">
-                  <SelectItem value="professional" className="text-sm">{t.workspace.toneProfessional}</SelectItem>
-                  <SelectItem value="confident" className="text-sm">{t.workspace.toneConfident}</SelectItem>
-                  <SelectItem value="enthusiastic" className="text-sm">{t.workspace.toneEnthusiastic}</SelectItem>
-                  <SelectItem value="executive" className="text-sm">{t.workspace.toneExecutive}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+          <Textarea
+            id="job-description"
+            aria-describedby="job-description-count"
+            placeholder={t.workspace.placeholder}
+            value={jobDescription}
+            onChange={(e) => {
+              setJobDescription(e.target.value);
+              if (apiError) setApiError(null);
+            }}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void handleGenerate();
+              }
+            }}
+            className="min-h-[104px] sm:min-h-[180px] lg:min-h-[196px] resize-y bg-card dark:bg-input/30 text-base sm:text-sm p-3 sm:p-3.5 leading-relaxed font-sans shadow-[0_1px_2px_rgba(24,22,20,0.04)]"
+          />
 
-            {/* Model Selector / Drawer Trigger */}
-            {!isExpertMode ? (
-              <div className="space-y-1.5 shrink-0">
-                <div className="flex items-center justify-between">
-                  <label className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-                    <Brain className="w-4 h-4 text-cyan-400" />
-                    {t.workspace.modelLabel}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsDrawerOpen(true)}
-                    className="text-xs text-zinc-400 hover:text-cyan-300 flex items-center gap-0.5 cursor-pointer font-medium"
-                  >
-                    <span>{t.workspace.exploreCatalog || "Explorar catálogo"}</span>
-                    <ChevronRight className="w-3 h-3" />
-                  </button>
-                </div>
-
-                <Select value={modelPref} onValueChange={(val: any) => setModelPref(val)}>
-                  <SelectTrigger className="w-full h-12 bg-zinc-900/50 border-white/10 text-white text-base sm:text-sm focus:ring-cyan-500 transition-all">
-                    <SelectValue placeholder="Select mode">
-                      {modelPref === "speed" ? t.workspace.modelSpeedLabel : t.workspace.modelReasoningLabel}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent className="bg-zinc-950 border-white/10 text-white z-[100]">
-                    <SelectItem value="speed" className="text-sm">
-                      <div className="flex items-center gap-2 text-sm">
-                        <Gauge className="w-4 h-4 text-cyan-400" />
-                        <span>{t.workspace.modelSpeedLabel}</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="reasoning" className="text-sm">
-                      <div className="flex items-center gap-2 text-sm">
-                        <Wand2 className="w-4 h-4 text-amethyst-glow" />
-                        <span>{t.workspace.modelReasoningLabel}</span>
-                      </div>
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : (
-              /* Expert Mode Model Card Pill (Click opens Google AI Studio style drawer) */
-              <div className="space-y-1.5 shrink-0 animate-in fade-in duration-200">
-                <div className="flex items-center justify-between">
-                  <label className="text-sm font-medium text-cyan-300 flex items-center gap-2">
-                    <Cpu className="w-4 h-4 text-cyan-400" />
-                    {t.workspace.modelLabel}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsDrawerOpen(true)}
-                    className="text-xs text-cyan-400 hover:text-cyan-200 flex items-center gap-1 font-medium cursor-pointer"
-                  >
-                    <Sliders className="w-3.5 h-3.5" />
-                    <span>Cambiar motor</span>
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsDrawerOpen(true)}
-                  className="w-full h-12 bg-cyan-950/20 hover:bg-cyan-950/40 border border-cyan-500/40 hover:border-cyan-400 rounded-lg px-3.5 flex items-center justify-between text-white text-xs font-mono transition-all group/btn cursor-pointer shadow-[0_0_15px_rgba(6,182,212,0.1)]"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(6,182,212,0.8)] shrink-0" />
-                    <span className="truncate font-semibold text-cyan-200">{selectedModelObj?.name || expertModel}</span>
-                    <span className="text-[10px] text-zinc-400 font-sans">({expertProvider})</span>
-                  </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-sans shrink-0 group-hover/btn:bg-cyan-500/30 transition-colors">
-                    T: {temperature}
-                  </span>
-                </button>
-                <div className="flex items-center gap-1.5 pt-0.5 text-[11px] font-medium">
-                  {isUsingOwnKey ? (
-                    <span className="text-cyan-400/90 flex items-center gap-1">
-                      <span>♾️</span>
-                      <span>Generaciones ilimitadas con tu clave ({AI_PROVIDERS[expertProvider]?.name || expertProvider})</span>
-                    </span>
-                  ) : (
-                    <span className="text-zinc-400 flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
-                      <span>Plan Gratuito • Consume 1 intento diario</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Dynamic Flex Job Description Textarea (Refined subtle glow + Custom Ethereal Scrollbar) */}
-            <div className="space-y-1.5 flex-1 flex flex-col min-h-[180px]">
-              <div className="flex items-center justify-between shrink-0">
-                <label className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-zinc-400" />
-                  {t.workspace.jobDescriptionLabel}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setIsExpandModalOpen(true)}
-                  className="text-xs text-zinc-400 hover:text-cyan-300 flex items-center gap-1.5 px-2 py-0.5 rounded-md hover:bg-white/5 transition-all cursor-pointer"
-                  title="Expandir editor"
-                >
-                  <Maximize2 className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="text-[11px] font-medium">{t.workspace.expand}</span>
-                </button>
-              </div>
-
-              {/* Textarea with subtle, non-intrusive focus style and custom scrollbar */}
-              <div className="flex-1 flex flex-col min-h-0 relative">
-                <Textarea
-                  placeholder={t.workspace.placeholder}
-                  value={jobDescription}
-                  onChange={(e) => {
-                    setJobDescription(e.target.value);
-                    if (apiError) setApiError(null);
-                  }}
-                  className="w-full flex-1 min-h-0 resize-none bg-zinc-900/40 border-white/10 hover:border-white/15 focus:border-white/25 text-white placeholder:text-zinc-500 focus-visible:ring-1 focus-visible:ring-white/15 rounded-xl text-base sm:text-sm p-4 leading-relaxed font-sans ethereal-scrollbar transition-all shadow-none"
-                />
-              </div>
-
-              {/* Word & Character Counter Bottom Bar */}
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 shrink-0 pt-1 font-mono px-1">
-                <span>{wordCount} {wordCount === 1 ? (t.workspace.word || "palabra") : (t.workspace.words || "palabras")}</span>
-                <span>{charCount} {charCount === 1 ? (t.workspace.character || "carácter") : (t.workspace.characters || "caracteres")}</span>
-              </div>
-
-              {/* Job-description sanity check: informational only, never blocks */}
-              {jobDescription.trim().length > 0 && (
-                <JdFeedbackBox analysis={analyzeJobDescription(jobDescription)} lang={language} />
-              )}
-            </div>
-
+          <div
+            id="job-description-count"
+            className="flex items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground tabular-nums px-0.5"
+          >
+            <span>
+              {wordCount} {wordCount === 1 ? t.workspace.word : t.workspace.words}
+            </span>
+            <span className="hidden md:inline">{t.workspace.shortcutHint}</span>
           </div>
 
-            {/* Submit Button (static in-flow; a floating mirror takes over when scrolled out of view) */}
-          <div ref={submitWrapRef} className="pt-3 pb-1 mt-2 shrink-0 border-t border-white/5 lg:pt-4 lg:pb-0">
-            <Button
-              onClick={handleGenerate}
-              disabled={isLoading || !jobDescription.trim()}
-              className="w-full h-11 bg-gradient-to-r from-amethyst-glow to-cyan-500 hover:from-amethyst-glow/90 hover:to-cyan-500/90 text-white font-semibold text-sm shadow-[0_0_20px_rgba(139,92,246,0.3)] hover:shadow-[0_0_25px_rgba(6,182,212,0.4)] transition-all cursor-pointer rounded-xl active:scale-[0.98]"
-            >
-              {isLoading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  <span>{t.workspace.analyzing}</span>
-                </>
-              ) : (
-                <>
-                  <Zap className="mr-2 h-4 w-4" />
-                  <span>{t.workspace.btnGenerate}</span>
-                </>
-              )}
-            </Button>
-
-            {/* Privacy & Secure Data Notice */}
-            <div className="flex items-center justify-center gap-1.5 text-[11px] text-zinc-500 pt-2.5 px-1 text-center select-none">
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400/80 shrink-0" />
-              <span>{t.workspace.privacyDisclaimer}</span>
-            </div>
-          </div>
+          {jobDescription.trim().length > 0 && (
+            <JdFeedbackBox analysis={analyzeJobDescription(jobDescription)} lang={language} />
+          )}
         </div>
-      </div>
 
-      {/* Right Column: Output Display (Full Height Matching Flexbox) */}
-      <div 
-        ref={outputRef}
-        className="w-full lg:w-2/3 ethereal-panel rounded-xl flex flex-col h-full min-h-[60dvh] lg:min-h-0 relative overflow-hidden group"
-      >
-        {/* Subtle dynamic background glow */}
-        <div className="absolute top-0 right-0 -mr-24 -mt-24 w-96 h-96 bg-amethyst-glow/5 rounded-full blur-3xl pointer-events-none group-hover:bg-amethyst-glow/10 transition-colors duration-1000" />
-        
-        {/* Glassmorphic Top Bar: 2 rows on phones (title / full-width actions), 1 row on sm+ */}
-        <div className="absolute top-0 left-0 right-0 px-4 py-3 bg-zinc-950/85 backdrop-blur-md z-20 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between border-b border-white/5 sm:gap-3">
-          {/* Left: Document Target & Metadata info */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            {cleanCompletion ? (
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-                <span className="text-xs font-semibold text-white truncate max-w-full sm:max-w-xs md:max-w-md">
-                  {detectedTarget || t.workspace.defaultDocTitle || "Executive Cover Letter"}
-                </span>
-                <span className="text-[10px] text-zinc-400 font-mono px-2 py-0.5 rounded-full bg-white/5 border border-white/10 hidden sm:inline-flex items-center shrink-0">
-                  {generatedWordCount} {t.history?.docWordCount || "palabras"}
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 text-xs text-zinc-400 font-medium">
-                <Sparkles className="w-3.5 h-3.5 text-amethyst-glow" />
-                <span>{t.workspace.documentCanvas || "Executive Document Canvas"}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Actions Toolbar (2-col grid on phones, inline on sm+) */}
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-2 sm:shrink-0">
-            {cleanCompletion && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleDownloadPDF}
-                disabled={isLoading || isDownloadingPDF}
-                className="h-11 sm:h-8 w-full sm:w-auto justify-center px-3 bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 hover:text-white border-white/10 text-xs font-medium rounded-lg cursor-pointer transition-all shadow-sm flex items-center gap-1.5 active:scale-95"
-                title="Descargar PDF"
+        {/* Compact Grouped Selectors: Letter Language + Tone */}
+        <div className="grid grid-cols-12 gap-2.5">
+          <div className="col-span-5 space-y-1.5 sm:space-y-1">
+            <label
+              htmlFor="workspace-output-lang"
+              className="block text-xs font-medium text-muted-foreground truncate"
+            >
+              {t.workspace.outputLanguageLabel}
+            </label>
+            <Select value={outputLanguage} onValueChange={handleOutputLanguageChange}>
+              <SelectTrigger
+                id="workspace-output-lang"
+                className="w-full min-h-11 h-auto bg-card dark:bg-input/30 text-xs cursor-pointer"
               >
-                {isDownloadingPDF ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5 text-cyan-400" />
-                )}
-                <span>PDF</span>
-              </Button>
-            )}
+                <SelectValue>
+                  {OUTPUT_LANG_OPTIONS.find((item) => item.value === outputLanguage)?.label ??
+                    outputLanguage}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start">
+                {OUTPUT_LANG_OPTIONS.map((item) => (
+                  <SelectItem key={item.value} value={item.value} className="text-xs cursor-pointer">
+                    <span className="text-muted-foreground mr-1.5">{item.code}</span>
+                    <span>{item.label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
 
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={handleCopy}
-              disabled={!cleanCompletion || isLoading || !!activeError}
-              className={cn(
-                "h-11 sm:h-8 w-full sm:w-auto justify-center px-3 text-xs font-semibold rounded-lg cursor-pointer transition-all active:scale-95 flex items-center gap-1.5 shadow-sm",
-                copied 
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30" 
-                  : "bg-white/10 hover:bg-white/20 text-white border border-white/10"
-              )}
+          <div className="col-span-7 space-y-1.5 sm:space-y-1">
+            <label
+              htmlFor="workspace-tone"
+              className="block text-xs font-medium text-muted-foreground truncate"
             >
-              {copied ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              <span>{copied ? t.workspace.copied : t.workspace.copy}</span>
-            </Button>
+              {t.workspace.toneLabel}
+            </label>
+            <Select value={tone} onValueChange={(val) => val && setTone(val)}>
+              <SelectTrigger
+                id="workspace-tone"
+                className="w-full min-h-11 h-auto bg-card dark:bg-input/30 text-xs sm:text-sm cursor-pointer"
+              >
+                <SelectValue placeholder={t.workspace.toneSelectPlaceholder}>
+                  {toneLabels[tone] || t.workspace.toneProfessional}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="professional" className="text-sm cursor-pointer">
+                  {t.workspace.toneProfessional}
+                </SelectItem>
+                <SelectItem value="confident" className="text-sm cursor-pointer">
+                  {t.workspace.toneConfident}
+                </SelectItem>
+                <SelectItem value="enthusiastic" className="text-sm cursor-pointer">
+                  {t.workspace.toneEnthusiastic}
+                </SelectItem>
+                <SelectItem value="executive" className="text-sm cursor-pointer">
+                  {t.workspace.toneExecutive}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
-        {/* Scrollable Letter Content or Error State Card */}
-        <ScrollArea className="flex-1 h-full max-w-none">
-          {activeError ? (
-            /* Premium Context-Aware Error Card */
-            <div className="h-full flex flex-col items-center justify-center text-center p-8 pt-24 relative z-10 max-w-lg mx-auto space-y-5 animate-in fade-in zoom-in-95 duration-200">
-              <div className={cn(
-                "w-16 h-16 rounded-2xl border flex items-center justify-center shadow-lg transition-all",
-                isUsingOwnKey
-                  ? "bg-amber-500/15 border-amber-500/30 text-amber-400 shadow-[0_0_25px_rgba(245,158,11,0.25)]"
-                  : "bg-cyan-500/15 border-cyan-500/30 text-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.25)]"
-              )}>
-                {isUsingOwnKey ? (
-                  <KeyRound className="w-8 h-8 text-amber-400" />
-                ) : (
-                  <AlertTriangle className="w-8 h-8 text-cyan-400" />
-                )}
-              </div>
-              <div className="space-y-2">
-                <h3 className="text-lg font-bold text-white">
-                  {isUsingOwnKey
-                    ? (t.workspace.byokQuotaErrorTitle || "Error de Cuota o Clave API")
-                    : (t.workspace.serverOverloadTitle || "Servidores de IA Temporariamente Saturados")}
-                </h3>
-                <div className="text-xs text-zinc-300 leading-relaxed bg-zinc-950/80 border border-white/10 p-4 rounded-xl font-mono text-left whitespace-pre-wrap shadow-inner">
-                  {activeError}
-                </div>
-                <p className="text-xs text-zinc-400 leading-relaxed pt-1">
-                  {isUsingOwnKey
-                    ? (t.workspace.byokQuotaErrorDesc || "Tu proveedor de IA rechazó la solicitud debido a saldo insuficiente en tu cuenta o modelo no disponible con tu clave.")
-                    : (t.workspace.serverOverloadDesc || "El servicio de IA está experimentando una alta demanda momentánea. Tus intentos diarios gratuitos no fueron descontados.")}
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 w-full max-w-md mx-auto">
-                {isUsingOwnKey ? (
-                  <>
-                    <Button
-                      type="button"
-                      onClick={() => {
-                        setApiError(null);
-                        setIsDrawerOpen(true);
-                      }}
-                      className="w-full h-11 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-[0_0_15px_rgba(6,182,212,0.3)] transition-all flex items-center justify-center gap-1.5"
-                    >
-                      <Sliders className="w-3.5 h-3.5" />
-                      <span>{t.workspace.switchModelBtn || "Cambiar Modelo"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => router.push("/dashboard/settings?tab=advanced")}
-                      className="w-full h-11 bg-zinc-900/80 hover:bg-zinc-800 border-white/10 hover:border-white/20 text-zinc-200 hover:text-white text-xs font-semibold rounded-xl cursor-pointer transition-all flex items-center justify-center gap-1.5 shadow-sm"
-                    >
-                      <Key className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{t.workspace.checkApiKeysBtn || "Revisar Claves API"}</span>
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <Button
-                      type="button"
-                      onClick={() => handleGenerate()}
-                      className="w-full h-11 bg-amethyst-glow hover:bg-amethyst-glow/90 text-white text-xs font-semibold rounded-xl cursor-pointer shadow-[0_0_15px_rgba(139,92,246,0.3)] transition-all flex items-center justify-center gap-1.5"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{t.workspace.retryGenerationBtn || "Reintentar Generación"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => {
-                        setApiError(null);
-                        setIsDrawerOpen(true);
-                      }}
-                      className="w-full h-11 bg-zinc-900/80 hover:bg-zinc-800 border-white/10 hover:border-white/20 text-zinc-200 hover:text-white text-xs font-semibold rounded-xl cursor-pointer transition-all flex items-center justify-center gap-1.5 shadow-sm"
-                    >
-                      <Sliders className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>{t.workspace.switchModelBtn || "Cambiar Modelo"}</span>
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          ) : cleanCompletion ? (
-            <div className="pt-32 sm:pt-20 px-3 sm:px-8 pb-16">
-              {/* Executive Manuscript Paper Canvas */}
-              <div className="max-w-2xl mx-auto bg-zinc-950/80 border border-white/10 rounded-2xl p-6 sm:p-12 shadow-[0_15px_50px_rgba(0,0,0,0.7)] backdrop-blur-md relative overflow-hidden group/sheet">
-                {/* Subtle top ambient glowing hairline */}
-                <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-amethyst-glow/60 to-transparent" />
-                
-                {/* Document Header Bar */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 mb-8 border-b border-white/10 gap-3">
-                  <div className="min-w-0">
-                    <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest block font-semibold">
-                      Executive Cover Letter
-                    </span>
-                    <h2 className="text-sm font-semibold text-white tracking-tight mt-0.5 truncate">
-                      {detectedTarget || "Candidate Application"}
-                    </h2>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] font-mono text-zinc-300 bg-zinc-900/90 border border-white/10 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm">
-                      <Sparkles className="w-3 h-3 text-amethyst-glow" />
-                      <span>{activeModelDisplayName}</span>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Letter Body with Refined Leading & Typography */}
-                <div className="font-serif text-[15px] sm:text-[16px] leading-[1.95] text-zinc-200 tracking-normal space-y-5 selection:bg-amethyst-glow/30 selection:text-white prose prose-invert max-w-none prose-p:my-3.5 prose-p:leading-[1.95]">
-                  <ReactMarkdown>{cleanCompletion}</ReactMarkdown>
-                </div>
-
-                {/* Document Footer Bar */}
-                <div className="mt-12 pt-6 border-t border-white/5 flex flex-col sm:flex-row items-center justify-between text-[11px] text-zinc-500 gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400/80 shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
-                    <span>Bespoke tailored with Vellura AI</span>
-                  </div>
-                  <div className="font-mono text-zinc-400">
-                    {generatedWordCount} {t.history?.docWordCount || "palabras"} • ~{Math.max(1, Math.round(generatedWordCount / 160))} min read
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : isLoading ? (
-            <div className="h-full flex flex-col items-center justify-center text-center py-28 relative z-10">
-              <div className="relative w-20 h-20 mb-8 flex items-center justify-center">
-                <div className="absolute inset-0 border-t-2 border-amethyst-glow rounded-full animate-spin"></div>
-                <div className="absolute inset-2 border-r-2 border-cyan-400 rounded-full animate-spin-reverse"></div>
-                {loadingStep === 0 && <Search className="w-8 h-8 text-amethyst-glow animate-pulse" />}
-                {loadingStep === 1 && <Brain className="w-8 h-8 text-cyan-400 animate-pulse" />}
-                {loadingStep === 2 && <PenTool className="w-8 h-8 text-amethyst-glow animate-pulse" />}
-              </div>
-              <div className="h-8 overflow-hidden">
-                <div className={`transition-transform duration-500 flex flex-col items-center justify-center text-zinc-300 font-medium`} style={{ transform: `translateY(-${loadingStep * 32}px)` }}>
-                  <p className="h-8 flex items-center">{t.workspace.analyzing}</p>
-                  <p className="h-8 flex items-center">{t.workspace.aligning}</p>
-                  <p className="h-8 flex items-center">{t.workspace.drafting}</p>
-                </div>
-              </div>
+        {/* Desk Context: Resume readiness + Writing Mode & Engine */}
+        <div className="border-t border-border/80 pt-3 sm:pt-3.5 space-y-2.5">
+          {hasResume ? (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <CheckCircle2
+                  className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{t.workspace.resumeReady}</span>
+              </span>
+              <Link
+                href="/dashboard/settings"
+                className="min-h-11 min-w-11 inline-flex items-center justify-end px-2 -mr-2 font-medium text-primary hover:underline underline-offset-4"
+              >
+                {t.workspace.editResume}
+              </Link>
             </div>
           ) : (
-            <div className="h-full flex flex-col items-center justify-center text-center space-y-6 py-28 relative z-10">
-              <div className="relative group-hover:scale-110 transition-transform duration-700">
-                <div className="absolute inset-0 bg-amethyst-glow/20 blur-xl rounded-full"></div>
-                <div className="w-20 h-20 rounded-2xl bg-zinc-900/80 border border-white/10 flex items-center justify-center backdrop-blur-sm relative z-10 rotate-3 group-hover:rotate-6 transition-transform">
-                  <Sparkles className="w-10 h-10 text-amethyst-glow" />
-                </div>
+            <div
+              role="status"
+              className="rounded-lg bg-amber-500/10 border border-amber-700/25 p-3 space-y-2"
+            >
+              <div className="flex items-start gap-2 text-xs font-semibold text-foreground">
+                <FileWarning
+                  className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <span>{t.workspace.resumeMissingTitle}</span>
               </div>
-              <div className="space-y-2">
-                <h3 className="text-xl font-semibold text-white">{t.workspace.title}</h3>
-                <p className="text-zinc-400 max-w-sm mx-auto text-sm">
-                  {t.workspace.subtitle}
-                </p>
-              </div>
+              <p className="text-xs text-muted-foreground text-pretty">
+                {t.workspace.resumeMissingDesc}
+              </p>
+              <Link
+                href="/dashboard/settings"
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                {t.workspace.addResumeBtn}
+              </Link>
             </div>
           )}
-        </ScrollArea>
+
+          {/* Writing Mode & Engine Row */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t.workspace.modelLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(true)}
+                className="min-h-11 text-xs font-medium text-primary hover:underline underline-offset-4 inline-flex items-center gap-1.5 px-2 -mr-2 cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.workspace.exploreCatalog}</span>
+              </button>
+            </div>
+
+            {!isExpertMode ? (
+              <div
+                role="group"
+                aria-label={t.workspace.modelLabel}
+                className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-secondary/90 border border-border"
+              >
+                <button
+                  type="button"
+                  aria-pressed={modelPref === "speed"}
+                  onClick={() => setModelPref("speed")}
+                  className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    modelPref === "speed"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t.workspace.modelSpeedLabel}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={modelPref === "reasoning"}
+                  onClick={() => setModelPref("reasoning")}
+                  className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    modelPref === "reasoning"
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t.workspace.modelReasoningLabel}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(true)}
+                className="w-full min-h-11 rounded-lg border border-border bg-card dark:bg-secondary/60 px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-secondary"
+              >
+                <span className="truncate font-medium text-foreground">
+                  {selectedModelObj?.name || expertModel}
+                </span>
+                <span className="text-xs text-muted-foreground shrink-0">
+                  {AI_PROVIDERS[expertProvider]?.name || expertProvider}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Primary Action & Privacy Note */}
+        <div ref={submitWrapRef} className="pt-0.5 space-y-2.5">
+          {isLoading ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleStop}
+              className="w-full min-h-12 sm:min-h-11 text-sm font-medium cursor-pointer"
+            >
+              <Square className="mr-2 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              <span>{t.workspace.stopDrafting}</span>
+            </Button>
+          ) : quotaExhausted ? (
+            <div className="space-y-2">
+              <p role="status" className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                {t.workspace.limitReachedInline}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => router.push("/dashboard/settings?tab=advanced")}
+                className="w-full min-h-12 sm:min-h-11 text-sm font-medium cursor-pointer"
+              >
+                <KeyRound className="mr-2 h-4 w-4" aria-hidden="true" />
+                <span>{t.workspace.checkApiKeysBtn}</span>
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              onClick={() => void handleGenerate()}
+              disabled={!hasResume || !jobDescription.trim() || (isExpertMode && !selectedModelValid)}
+              className="w-full min-h-12 sm:min-h-11 text-sm font-medium cursor-pointer"
+            >
+              <Feather className="mr-2 h-4 w-4" aria-hidden="true" />
+              <span>{t.workspace.btnGenerate}</span>
+            </Button>
+          )}
+
+          <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground text-pretty">
+            <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{t.workspace.privacyDisclaimer}</span>
+          </p>
+        </div>
       </div>
 
-      {/* Floating Generate CTA (phones only): mirrors the real submit button,
-          appears only while the real one is scrolled out of view */}
-      {showFloatingCta && (
-        <div className="lg:hidden fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-40 animate-in fade-in slide-in-from-bottom-2 duration-200">
-          <Button
-            onClick={handleGenerate}
-            disabled={isLoading || !jobDescription.trim()}
-            className="w-full h-12 bg-gradient-to-r from-amethyst-glow to-cyan-500 text-white font-semibold text-sm rounded-2xl shadow-[0_8px_30px_rgba(139,92,246,0.45)] active:scale-[0.98] disabled:opacity-60"
-          >
-            {isLoading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                <span>{t.workspace.analyzing}</span>
-              </>
-            ) : (
-              <>
-                <Zap className="mr-2 h-4 w-4" />
-                <span>{t.workspace.btnGenerate}</span>
-              </>
+      {/* Right Column: Archival Paper Canvas */}
+      <div ref={outputRef} className="flex-1 w-full min-w-0">
+        {!isLoading && displayedContent && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <p role="status" aria-live="polite">{documentCopy[autosave.status]}</p>
+            {autosave.status === "error" && (
+              <Button type="button" variant="outline" className="min-h-11 text-xs" onClick={() => void autosave.retry()}>{documentCopy.retry}</Button>
             )}
+          </div>
+        )}
+        {activeError ? (
+          <div
+            role="alert"
+            className="editorial-surface p-6 sm:p-10 text-center max-w-xl mx-auto space-y-5"
+          >
+            <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-700/25 flex items-center justify-center">
+              {isUsingOwnKey ? (
+                <KeyRound className="w-6 h-6 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="w-6 h-6 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="font-serif text-xl font-semibold text-foreground">
+                {isUsingOwnKey ? t.workspace.byokQuotaErrorTitle : t.workspace.serverOverloadTitle}
+              </h2>
+              <p className="text-sm text-muted-foreground text-pretty">
+                {isUsingOwnKey ? t.workspace.byokQuotaErrorDesc : t.workspace.serverOverloadDesc}
+              </p>
+              <p className="text-xs text-foreground bg-secondary/70 border border-border p-3 rounded-lg text-left whitespace-pre-wrap">
+                {activeError}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row justify-center gap-2.5">
+              {isUsingOwnKey ? (
+                <>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setApiError(null);
+                      setIsDrawerOpen(true);
+                    }}
+                    className="min-h-11 text-xs cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                    <span>{t.workspace.switchModelBtn}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => router.push("/dashboard/settings?tab=advanced")}
+                    className="min-h-11 text-xs cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                    <span>{t.workspace.checkApiKeysBtn}</span>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    onClick={() => void handleGenerate()}
+                    className="min-h-11 text-xs cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                    <span>{t.workspace.retryGenerationBtn}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setApiError(null);
+                      setIsDrawerOpen(true);
+                    }}
+                    className="min-h-11 text-xs cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                    <span>{t.workspace.switchModelBtn}</span>
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : displayedContent ? (
+          <LetterSheet
+            title={detectedTarget || t.workspace.defaultDocTitle}
+            content={displayedContent}
+            outputLanguage={isLoading ? outputLanguage : documentLanguage}
+            editable
+            onContentChange={setEditedContent}
+            onCopy={handleCopy}
+            copied={copied}
+            onDownloadPdf={handleDownloadPDF}
+            isDownloadingPdf={isDownloadingPDF}
+            isStreaming={isLoading}
+            metadataNote={isLoading ? t.workspace.drafting : activeModelDisplayName}
+            footerActions={
+              !isLoading ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate("Keep the letter noticeably shorter (2 concise paragraphs).")}
+                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+                  >
+                    {t.workspace.refineShorter}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate("Use a more direct, concise opening focused on measurable results.")}
+                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+                  >
+                    {t.workspace.refineDirect}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate()}
+                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+                  >
+                    {t.workspace.regenerateBtn}
+                  </button>
+                </>
+              ) : undefined
+            }
+          />
+        ) : isLoading ? (
+          <div className="stationery-sheet rounded-lg p-10 sm:p-16 text-center space-y-4">
+            <Loader2 className="h-6 w-6 animate-spin text-[#1B365D] mx-auto" aria-hidden="true" />
+            <p role="status" aria-live="polite" className="text-sm font-medium text-[var(--paper-foreground)]">
+              {t.workspace.drafting}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleStop}
+              className="min-h-11 text-xs border-[var(--paper-border)] bg-transparent text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+            >
+              {t.workspace.stopDrafting}
+            </Button>
+          </div>
+        ) : (
+          <AtelierSheet
+            title={t.workspace.title}
+            description={t.workspace.subtitle}
+            steps={[t.workspace.stepContext, t.workspace.stepTone, t.workspace.stepReview]}
+            hint={t.workspace.reviewReminder}
+          />
+        )}
+        {!isLoading && previousDraft && (
+          <Button type="button" variant="outline" className="mt-3 min-h-11 text-xs" onClick={() => void recoverPreviousDraft()}>{documentCopy.previousDraft}</Button>
+        )}
+        {!isLoading && displayedContent && <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{documentCopy.generationCost}</p>}
+        <DocumentRevisionControls
+          documentId={documentIdentity?.id ?? null}
+          currentRevision={autosave.currentRevision}
+          language={language}
+          disabled={isLoading}
+          onRestore={restoreDocumentVersion}
+        />
+      </div>
+
+      {/* Mobile Floating CTA: visible ONLY while input button is off-screen AND no letter is shown */}
+      {showFloatingCta && !displayedContent && !isLoading && !quotaExhausted && (
+        <div className="lg:hidden fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-40">
+          <Button
+            type="button"
+            onClick={() => void handleGenerate()}
+            disabled={!hasResume || !jobDescription.trim() || (isExpertMode && !selectedModelValid)}
+            className="w-full min-h-12 text-sm font-medium shadow-lg cursor-pointer"
+          >
+            <Feather className="mr-2 h-4 w-4" aria-hidden="true" />
+            <span>{t.workspace.btnGenerate}</span>
           </Button>
         </div>
       )}
 
-      {/* Slide-Over Drawer: Google AI Studio Style Model Selection */}
       <ModelSelectionDrawer
         open={isDrawerOpen}
         onOpenChange={setIsDrawerOpen}
@@ -826,46 +1141,42 @@ export function GenerateWorkspace({
         selectedProvider={expertProvider}
         temperature={temperature}
         customDirectives={customDirectives}
-        isExpertMode={isExpertMode}
         configuredProviders={configuredProviders}
         onApply={handleApplyDrawerSettings}
       />
 
-      {/* Expanded Job Description Dialog */}
       <Dialog open={isExpandModalOpen} onOpenChange={setIsExpandModalOpen}>
-        <DialogContent className="bg-zinc-950 border border-white/15 text-white w-[calc(100vw-2rem)] sm:w-full sm:max-w-3xl md:max-w-4xl max-h-[85dvh] flex flex-col p-4 sm:p-6 rounded-2xl shadow-2xl gap-0">
-          <DialogHeader className="space-y-1">
-            <div className="flex items-center justify-between">
-              <DialogTitle className="text-lg font-semibold text-white flex items-center gap-2">
-                <FileText className="w-5 h-5 text-cyan-400" />
-                <span>{t.workspace.expandTitle}</span>
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:w-full sm:max-w-3xl max-h-[85dvh] flex flex-col p-6 rounded-xl gap-0">
+          <DialogHeader className="space-y-1 pr-10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <DialogTitle className="font-serif text-xl font-semibold text-foreground">
+                {t.workspace.expandTitle}
               </DialogTitle>
-              <span className="text-xs text-zinc-500 font-mono pr-6">
-                {wordCount} {wordCount === 1 ? (t.workspace.word || "palabra") : (t.workspace.words || "palabras")} • {charCount} {charCount === 1 ? (t.workspace.character || "carácter") : (t.workspace.characters || "caracteres")}
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {wordCount} {wordCount === 1 ? t.workspace.word : t.workspace.words} · {charCount}{" "}
+                {charCount === 1 ? t.workspace.character : t.workspace.characters}
               </span>
             </div>
-            <DialogDescription className="text-xs text-zinc-400">
+            <DialogDescription className="text-xs text-muted-foreground text-pretty">
               {t.workspace.expandDesc}
             </DialogDescription>
           </DialogHeader>
 
           <div className="py-4 flex-1 min-h-0 flex flex-col">
             <Textarea
+              aria-label={t.workspace.jobDescriptionLabel}
               placeholder={t.workspace.placeholder}
               value={jobDescription}
               onChange={(e) => setJobDescription(e.target.value)}
-              className="w-full h-[45dvh] md:h-[480px] bg-zinc-900/60 border-white/10 text-white placeholder:text-zinc-500 focus-visible:ring-1 focus-visible:ring-white/15 focus:border-white/25 rounded-xl text-base sm:text-sm p-4 leading-relaxed font-sans resize-none ethereal-scrollbar"
+              className="w-full h-[45dvh] md:h-[440px] text-base sm:text-sm p-4 leading-relaxed font-sans resize-none"
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 border-t border-white/10 pt-4">
-            <span className="text-xs text-zinc-400 hidden min-[420px]:block">
-              {t.workspace.expandDesc}
-            </span>
+          <div className="flex items-center justify-end border-t border-border pt-4">
             <Button
               type="button"
               onClick={() => setIsExpandModalOpen(false)}
-              className="bg-white/10 hover:bg-white/20 text-white text-xs font-semibold px-5 h-11 w-full min-[420px]:w-auto rounded-xl cursor-pointer"
+              className="min-h-11 px-5 text-sm font-medium w-full sm:w-auto cursor-pointer"
             >
               {t.workspace.done}
             </Button>

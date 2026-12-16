@@ -12,30 +12,25 @@ interface AvatarContextType {
 }
 
 const AvatarContext = createContext<AvatarContextType | undefined>(undefined);
-
-// Legacy key from when the avatar was cached globally in localStorage — shared
-// across accounts on the same browser, so switching users showed the previous
-// photo. No longer read; removed once below if present.
 const LEGACY_STORAGE_KEY = "vellura_avatar";
 
 export function AvatarProvider({
   children,
-  initialAvatar = null
+  initialAvatar = null,
 }: {
   children: React.ReactNode;
   initialAvatar?: string | null;
 }) {
   const [avatarUrl, setAvatarUrl] = useState<string | null>(initialAvatar);
+  const [prevInitialAvatar, setPrevInitialAvatar] = useState<string | null>(initialAvatar);
   const { t } = useLanguage();
 
-  // The avatar is server-rendered per account (initialAvatar): following it —
-  // including back to null — means an account switch can never leak the
-  // previous user's photo. No client-side cache by design.
-  useEffect(() => {
+  // Follow server-rendered per-account initialAvatar without an effect cascade.
+  if (prevInitialAvatar !== initialAvatar) {
+    setPrevInitialAvatar(initialAvatar);
     setAvatarUrl(initialAvatar ?? null);
-  }, [initialAvatar]);
+  }
 
-  // One-time cleanup of the legacy global cache, if present.
   useEffect(() => {
     try {
       localStorage.removeItem(LEGACY_STORAGE_KEY);
@@ -53,7 +48,6 @@ export function AvatarProvider({
       reader.onload = (e) => {
         const img = new Image();
         img.onload = async () => {
-          // Resize and compress image using HTML Canvas to 256x256 max
           const canvas = document.createElement("canvas");
           const maxDim = 256;
           let width = img.width;
@@ -79,14 +73,17 @@ export function AvatarProvider({
             const optimizedBase64 = canvas.toDataURL("image/jpeg", 0.85);
 
             try {
-              // Persist to Cloud in Supabase (User Metadata + Profiles)
-              await saveAvatarToCloud(optimizedBase64);
+              const result = await saveAvatarToCloud(optimizedBase64);
+              if (result?.error) {
+                toast.error(result.error);
+                resolve(false);
+                return;
+              }
               setAvatarUrl(optimizedBase64);
-
               toast.success(t.settings.photoUpdated);
               resolve(true);
             } catch {
-              toast.error("Error al guardar la imagen en la nube");
+              toast.error(t.settings.photoSaveError || "Could not save profile photo");
               resolve(false);
             }
           } else {

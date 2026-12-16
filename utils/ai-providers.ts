@@ -1,131 +1,58 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { AIProviderId, AI_MODELS } from "./ai-models";
+import type { LanguageModel } from "ai";
+import type { AIModelDefinition, AIProviderId } from "./ai-models";
+import { readCustomAPIConfig } from "./custom-api-config";
+import { createCustomAPIFetch } from "./custom-api-transport";
 
 export interface ProviderResolutionParams {
   providerId?: AIProviderId;
   modelId?: string;
+  // Obtained on the server; NEVER accept a model definition/free flag from the client.
+  models: readonly AIModelDefinition[];
   mode?: "expert";
   userKeys?: Record<string, string>;
   systemGoogleKey?: string;
 }
 
 export function resolveAIModel(params: ProviderResolutionParams) {
-  const { providerId, modelId, mode = "expert", userKeys = {}, systemGoogleKey } = params;
-
-  if (mode !== "expert") {
-    throw new Error(`Unsupported mode "${mode}". resolveAIModel only handles Expert Mode; Speed/Reasoning use the inline cascade in app/api/generate/route.ts.`);
+  const { providerId, modelId, models, mode = "expert", userKeys = {}, systemGoogleKey } = params;
+  if (mode !== "expert") throw new Error("Unsupported model resolution mode.");
+  const target = models.find((model) => model.id === modelId && model.provider === providerId);
+  if (!target) throw new Error("Selected model is no longer in this provider's catalog. Refresh and select another model.");
+  const provider = target.provider;
+  const custom = provider === "custom" ? readCustomAPIConfig(userKeys.custom) : null;
+  const ownKey = provider === "custom" ? custom?.apiKey : userKeys[provider];
+  const platformProvider = provider === "google" || provider === "groq" || provider === "openrouter";
+  if (!ownKey && (!platformProvider || !(target.platformAvailable ?? target.isFree))) {
+    throw new Error("This model requires your own API key. Add it in Settings > Advanced.");
   }
-
-  // EXPERT MODE / BYOK
-  // Security: the model MUST exist in our catalog and the provider MUST match it.
-  // This prevents clients from invoking arbitrary model IDs on providers directly.
-  const targetModel = AI_MODELS.find((m) => m.id === modelId);
-  if (!targetModel) {
-    throw new Error("Selected model is not recognized. Please choose a model from the catalog.");
-  }
-  if (providerId && providerId !== targetModel.provider) {
-    throw new Error("Provider does not match the selected model.");
-  }
-  const effectiveProvider: AIProviderId = targetModel.provider;
-  const effectiveModelId = targetModel.id;
-
-  switch (effectiveProvider) {
-    case "openai": {
-      // BYOK-only provider: never fall back to a system/env key. A shared system
-      // key here would let any authenticated user spend the admin's paid quota.
-      const apiKey = userKeys.openai;
-      if (!apiKey) {
-        throw new Error("OpenAI API key is required to use OpenAI models. Please add your key in Settings > Advanced.");
-      }
-      const openaiClient = createOpenAI({ apiKey });
-      return {
-        model: openaiClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "openai" as AIProviderId,
-      };
+  const result = (model: LanguageModel) => ({ model, modelName: target.id, provider });
+  switch (provider) {
+    case "custom": {
+      if (!custom) throw new Error("Configure a custom API before selecting its models.");
+      return result(createOpenAI({ baseURL: custom.baseURL, apiKey: custom.apiKey, fetch: createCustomAPIFetch(custom.baseURL) }).chat(target.id));
     }
-
-    case "anthropic": {
-      // BYOK-only provider: never fall back to a system/env key.
-      const apiKey = userKeys.anthropic;
-      if (!apiKey) {
-        throw new Error("Anthropic API key is required to use Claude models. Please add your key in Settings > Advanced.");
-      }
-      const anthropicClient = createAnthropic({ apiKey });
-      return {
-        model: anthropicClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "anthropic" as AIProviderId,
-      };
-    }
-
-    case "deepseek": {
-      // BYOK-only provider: never fall back to a system/env key.
-      const apiKey = userKeys.deepseek;
-      if (!apiKey) {
-        throw new Error("DeepSeek API key is required to use DeepSeek models. Please add your key in Settings > Advanced.");
-      }
-      const deepseekClient = createOpenAI({
-        baseURL: "https://api.deepseek.com/v1",
-        apiKey,
-      });
-      return {
-        model: deepseekClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "deepseek" as AIProviderId,
-      };
-    }
-
+    case "openai": return result(createOpenAI({ apiKey: ownKey! })(target.id));
+    case "anthropic": return result(createAnthropic({ apiKey: ownKey! })(target.id));
+    case "deepseek": return result(createOpenAI({ baseURL: "https://api.deepseek.com/v1", apiKey: ownKey! }).chat(target.id));
     case "openrouter": {
-          const hasApiKey = !!(userKeys.openrouter || process.env.OPENROUTER_API_KEY);
-          if (!hasApiKey && !targetModel?.isFree) {
-            throw new Error("OpenRouter API key is required for premium OpenRouter models. Please add your key in Settings > Advanced.");
-          }
-          const effectiveKey = userKeys.openrouter || process.env.OPENROUTER_API_KEY || "";
-          const openrouterClient = createOpenAI({
-            baseURL: "https://openrouter.ai/api/v1",
-            apiKey: effectiveKey,
-        headers: {
-          "HTTP-Referer": "https://vellura-ai.vercel.app",
-          "X-Title": "Vellura AI Workspace",
-        },
-      });
-      return {
-        model: openrouterClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "openrouter" as AIProviderId,
-      };
+      const apiKey = ownKey || process.env.OPENROUTER_API_KEY;
+      if (!apiKey) throw new Error("OpenRouter API key is required.");
+      return result(createOpenAI({ baseURL: "https://openrouter.ai/api/v1", apiKey, headers: {
+        "HTTP-Referer": "https://vellura-ai.vercel.app", "X-Title": "Vellura AI Workspace",
+      } }).chat(target.id));
     }
-
     case "groq": {
-      // Groq direct (OpenAI-compatible endpoint). System key covers the free
-      // cascade; BYOK key unlocks Expert Mode on the user's own quota.
-      const apiKey = userKeys.groq || process.env.GROQ_API_KEY;
-      if (!apiKey) {
-        throw new Error("Groq API key is required. Get a free one (no credit card) at https://console.groq.com/keys or add yours in Settings > Advanced.");
-      }
-      const groqClient = createOpenAI({
-        baseURL: "https://api.groq.com/openai/v1",
-        apiKey,
-      });
-      return {
-        model: groqClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "groq" as AIProviderId,
-      };
+      const apiKey = ownKey || process.env.GROQ_API_KEY;
+      if (!apiKey) throw new Error("Groq API key is required.");
+      return result(createOpenAI({ baseURL: "https://api.groq.com/openai/v1", apiKey }).chat(target.id));
     }
-
-    case "google":
-    default: {
-      const apiKey = userKeys.google || systemGoogleKey || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-      const googleClient = createGoogleGenerativeAI({ apiKey });
-      return {
-        model: googleClient(effectiveModelId),
-        modelName: effectiveModelId,
-        provider: "google" as AIProviderId,
-      };
+    case "google": {
+      const apiKey = ownKey || systemGoogleKey || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+      if (!apiKey) throw new Error("Google API key is required.");
+      return result(createGoogleGenerativeAI({ apiKey })(target.id));
     }
   }
 }

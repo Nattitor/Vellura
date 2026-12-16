@@ -1,39 +1,36 @@
 import { createClient } from "@/utils/supabase/server";
 import { GenerateWorkspace } from "@/components/dashboard/GenerateWorkspace";
-import { OnboardingWizard } from "@/components/dashboard/OnboardingWizard";
 import { getConfiguredProviders } from "@/utils/byok";
+import { hasResumeContent } from "@/utils/resume-presence";
 
 export default async function DashboardPage() {
   const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  let profile: any = null;
+  let profile: { byok_key?: string | null; resume_text?: string | null } | null = null;
 
   if (user) {
     const { data } = await supabase
       .from("profiles")
-      .select("byok_key, resume_text, output_language, avatar_url, has_completed_onboarding")
+      .select("byok_key, resume_text")
       .eq("id", user.id)
       .single();
 
     profile = data;
   }
 
-  // Only the list of configured providers is derived here; the actual
-  // (encrypted) key values in profile.byok_key never leave the server.
   const configuredProviders = getConfiguredProviders(profile?.byok_key);
-  const googleAvatarUrl = user?.user_metadata?.avatar_url || user?.user_metadata?.picture || null;
+  const hasResume = hasResumeContent(profile?.resume_text);
 
   return (
-    <div className="flex-1 w-full p-4 md:p-8">
-      <OnboardingWizard
-        userEmail={user?.email || ""}
-        initialResume={profile?.resume_text || ""}
-        initialOutputLang={profile?.output_language || "Spanish"}
-        googleAvatarUrl={googleAvatarUrl}
-        hasCompletedOnboarding={profile?.has_completed_onboarding ?? false}
+    <div className="flex-1 w-full px-4 py-6 sm:px-6 sm:py-8">
+      <GenerateWorkspace
+        draftScope={user?.id}
+        configuredProviders={configuredProviders}
+        hasResume={hasResume}
       />
-      <GenerateWorkspace configuredProviders={configuredProviders} />
     </div>
   );
 }

@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 import { resolveInitialLanguage } from "@/utils/i18n/accept-language";
-import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
+import { getCanonicalOrigin, sanitizeNextPath } from "@/utils/safe-redirect";
 
 export async function GET(request: Request) {
-  const { searchParams, origin } = new URL(request.url);
+  const { searchParams } = new URL(request.url);
   const code = searchParams.get("code");
-  // if "next" is in param, use it as the redirect URL
-  const next = searchParams.get("next") ?? "/dashboard";
+  const next = sanitizeNextPath(searchParams.get("next"), "/dashboard");
+  const origin = getCanonicalOrigin(request.headers);
 
   if (code) {
     const supabase = await createClient();
@@ -22,9 +22,7 @@ export async function GET(request: Request) {
 
       // If the OAuth user came in without a ui_language in their metadata
       // (Google OAuth doesn't send one), seed it from the browser's
-      // Accept-Language header so the trigger-based profile creation has a
-      // sensible default. Existing users are unaffected: the update below
-      // only writes when the field is currently null or empty.
+      // Accept-Language header using canonical names (never raw ISO codes).
       const existingUi = data?.user?.user_metadata?.ui_language;
       if (!existingUi || String(existingUi).trim() === "") {
         const acceptLanguage = request.headers.get("accept-language");
@@ -32,9 +30,16 @@ export async function GET(request: Request) {
         await supabase.auth.updateUser({
           data: {
             ui_language: detected,
-            preferred_language: languageTypeToBcp47(detected),
+            output_language: detected,
+            preferred_language: detected,
           },
         });
+        if (data.user?.id) {
+          await supabase
+            .from("profiles")
+            .update({ ui_language: detected, output_language: detected })
+            .eq("id", data.user.id);
+        }
       }
 
       // Email-confirmation flow (option 1): never strand a session in the
@@ -44,19 +49,9 @@ export async function GET(request: Request) {
         await supabase.auth.signOut();
       }
 
-      const forwardedHost = request.headers.get("x-forwarded-host"); // original origin before load balancer
-      const isLocalEnv = process.env.NODE_ENV === "development";
-      if (isLocalEnv) {
-        // we can be sure that there is no load balancer in between, so no need to watch for X-Forwarded-Host
-        return NextResponse.redirect(`${origin}${next}`);
-      } else if (forwardedHost) {
-        return NextResponse.redirect(`https://${forwardedHost}${next}`);
-      } else {
-        return NextResponse.redirect(`${origin}${next}`);
-      }
+      return NextResponse.redirect(`${origin}${next}`);
     }
   }
 
-  // return the user to an error page with instructions
   return NextResponse.redirect(`${origin}/login?error=Could not authenticate`);
 }

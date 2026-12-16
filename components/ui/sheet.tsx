@@ -1,193 +1,90 @@
 "use client";
 
 import * as React from "react";
-import { createPortal } from "react-dom";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
-interface SheetContextType {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+function Sheet({ ...props }: DialogPrimitive.Root.Props) {
+  return <DialogPrimitive.Root data-slot="sheet" {...props} />;
 }
 
-const SheetContext = React.createContext<SheetContextType>({
-  open: false,
-  onOpenChange: () => {},
-});
-
-export function Sheet({
-  open = false,
-  onOpenChange = () => {},
-  children,
-}: {
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <SheetContext.Provider value={{ open, onOpenChange }}>
-      {children}
-    </SheetContext.Provider>
-  );
+function SheetTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
+  return <DialogPrimitive.Trigger data-slot="sheet-trigger" {...props} />;
 }
 
-export function SheetTrigger({
-  children,
-  className,
-  asChild = false,
-  ...props
-}: React.ComponentProps<"button"> & { asChild?: boolean }) {
-  const { onOpenChange } = React.useContext(SheetContext);
-  return (
-    <button
-      type="button"
-      onClick={() => onOpenChange(true)}
-      className={className}
-      {...props}
-    >
-      {children}
-    </button>
-  );
+function SheetClose({ ...props }: DialogPrimitive.Close.Props) {
+  return <DialogPrimitive.Close data-slot="sheet-close" {...props} />;
 }
 
-export function SheetClose({
-  children,
-  className,
-  ...props
-}: React.ComponentProps<"button">) {
-  const { onOpenChange } = React.useContext(SheetContext);
-  return (
-    <button
-      type="button"
-      onClick={() => onOpenChange(false)}
-      className={className}
-      {...props}
-    >
-      {children}
-    </button>
-  );
-}
-
-export function SheetContent({
+function SheetContent({
   children,
   className,
   side = "right",
   showCloseButton = true,
-}: {
-  children: React.ReactNode;
-  className?: string;
-  side?: "right" | "left" | "top" | "bottom";
+  ...props
+}: DialogPrimitive.Popup.Props & {
+  side?: "right" | "left";
   showCloseButton?: boolean;
 }) {
-  const { open, onOpenChange } = React.useContext(SheetContext);
-  const [mounted, setMounted] = React.useState(false);
-  const [visible, setVisible] = React.useState(false);
-
-  // Mount/unmount lifecycle with smooth animation
-  React.useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  React.useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
-    if (open) {
-      document.body.style.overflow = "hidden";
-      const frameId = requestAnimationFrame(() => {
-        setVisible(true);
-      });
-      return () => {
-        cancelAnimationFrame(frameId);
-      };
-    } else {
-      setVisible(false);
-      timeoutId = setTimeout(() => {
-        document.body.style.overflow = "";
-      }, 300);
-      return () => {
-        clearTimeout(timeoutId);
-        document.body.style.overflow = "";
-      };
-    }
-  }, [open]);
-
-  // Handle ESC key
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && open) {
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onOpenChange]);
-
-  if (!mounted) return null;
-  if (!open && !visible) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-[100] flex justify-end pointer-events-auto">
-      {/* Backdrop overlay */}
-      <div
-        onClick={() => onOpenChange(false)}
-        className={cn(
-          "fixed inset-0 bg-black/60 backdrop-blur-sm transition-opacity duration-300 ease-out",
-          visible ? "opacity-100" : "opacity-0 pointer-events-none"
-        )}
+  return (
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Backdrop
+        data-slot="sheet-overlay"
+        className="fixed inset-0 z-[100] bg-foreground/30 transition-opacity duration-200 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
       />
-
-      {/* Slide-over panel */}
-      <div
-        role="dialog"
-        aria-modal="true"
+      <DialogPrimitive.Popup
+        data-slot="sheet-content"
         className={cn(
-          "relative z-[110] flex flex-col h-full bg-zinc-950 text-white shadow-2xl transition-transform duration-300 ease-out will-change-transform",
-          side === "right" && "border-l border-white/15",
-          side === "left" && "border-r border-white/15",
-          side === "right" && (visible ? "translate-x-0" : "translate-x-full"),
-          side === "left" && (visible ? "translate-x-0" : "-translate-x-full"),
+          "fixed inset-y-0 z-[110] flex h-full w-full flex-col bg-card text-card-foreground border-border shadow-xl outline-none duration-200",
+          side === "right" &&
+            "right-0 border-l data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right",
+          side === "left" &&
+            "left-0 border-r data-open:animate-in data-open:slide-in-from-left data-closed:animate-out data-closed:slide-out-to-left",
           className
         )}
+        {...props}
       >
         {children}
 
         {showCloseButton && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onOpenChange(false)}
-            className="absolute top-4 right-4 text-zinc-400 hover:text-white hover:bg-white/10 rounded-full h-8 w-8 cursor-pointer z-20"
+          <DialogPrimitive.Close
+            data-slot="sheet-close"
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Close"
+                className="absolute top-3 right-3 z-20 min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 text-muted-foreground hover:text-foreground cursor-pointer"
+              />
+            }
           >
             <XIcon className="h-4 w-4" />
             <span className="sr-only">Close</span>
-          </Button>
+          </DialogPrimitive.Close>
         )}
-      </div>
-    </div>,
-    document.body
+      </DialogPrimitive.Popup>
+    </DialogPrimitive.Portal>
   );
 }
 
-export function SheetHeader({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
+function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
+      data-slot="sheet-header"
       className={cn("flex flex-col gap-1.5 text-left", className)}
       {...props}
     />
   );
 }
 
-export function SheetFooter({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
+function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
+      data-slot="sheet-footer"
       className={cn(
-        "mt-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end border-t border-white/10 pt-4",
+        "mt-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end border-t border-border pt-4",
         className
       )}
       {...props}
@@ -195,26 +92,33 @@ export function SheetFooter({
   );
 }
 
-export function SheetTitle({
-  className,
-  ...props
-}: React.ComponentProps<"h3">) {
+function SheetTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
-    <h3
-      className={cn("text-lg font-semibold text-white", className)}
+    <DialogPrimitive.Title
+      data-slot="sheet-title"
+      className={cn("font-serif text-lg font-semibold text-foreground", className)}
       {...props}
     />
   );
 }
 
-export function SheetDescription({
-  className,
-  ...props
-}: React.ComponentProps<"p">) {
+function SheetDescription({ className, ...props }: DialogPrimitive.Description.Props) {
   return (
-    <p
-      className={cn("text-xs text-zinc-400", className)}
+    <DialogPrimitive.Description
+      data-slot="sheet-description"
+      className={cn("text-xs text-muted-foreground", className)}
       {...props}
     />
   );
 }
+
+export {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+};

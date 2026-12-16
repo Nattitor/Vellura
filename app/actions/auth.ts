@@ -4,9 +4,10 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
 import { headers } from "next/headers";
-import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
 import { LanguageType } from "@/utils/i18n/dictionaries";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { toAuthErrorCode } from "@/utils/i18n/auth-errors";
+import { getCanonicalOrigin } from "@/utils/safe-redirect";
 
 export async function login(formData: FormData) {
   const supabase = await createClient();
@@ -37,13 +38,10 @@ export async function signup(formData: FormData) {
   const supabase = await createClient();
   const email = (formData.get("email") as string)?.trim();
   const password = formData.get("password") as string;
-  const preferredLanguage = (formData.get("preferredLanguage") as LanguageType) || "Spanish";
-  const langCode = languageTypeToBcp47(preferredLanguage);
+  const preferredLanguage = normalizeOutputLanguage(formData.get("preferredLanguage"), "Spanish") as LanguageType;
 
   const headerList = await headers();
-  const host = headerList.get("host");
-  const protocol = process.env.NODE_ENV === "development" ? "http" : "https";
-  const origin = `${protocol}://${host}`;
+  const origin = getCanonicalOrigin(headerList);
 
   const { data, error } = await supabase.auth.signUp({
     email,
@@ -54,7 +52,8 @@ export async function signup(formData: FormData) {
       // exchanged session so nothing gets stranded in mail-app webviews.
       emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent("/login?verified=true")}`,
       data: {
-        preferred_language: langCode,
+        preferred_language: preferredLanguage,
+        output_language: preferredLanguage,
         ui_language: preferredLanguage,
       },
     },
@@ -89,9 +88,7 @@ export async function requestPasswordReset(formData: FormData) {
   }
 
   const headerList = await headers();
-  const host = headerList.get("host");
-  const protocol = process.env.NODE_ENV === "development" ? "http" : "https";
-  const origin = `${protocol}://${host}`;
+  const origin = getCanonicalOrigin(headerList);
 
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
     redirectTo: `${origin}/auth/callback?next=/dashboard/settings`,
@@ -157,9 +154,7 @@ export async function getUserAuthDetails() {
 export async function signInWithGoogle() {
   const supabase = await createClient();
   const headerList = await headers();
-  const host = headerList.get("host");
-  const protocol = process.env.NODE_ENV === "development" ? "http" : "https";
-  const origin = `${protocol}://${host}`;
+  const origin = getCanonicalOrigin(headerList);
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
@@ -179,6 +174,38 @@ export async function signInWithGoogle() {
   if (data.url) {
     redirect(data.url);
   }
+}
+
+export async function deleteOwnAccount(): Promise<
+  | { success: true; accountDeleted: true }
+  | { success: false; accountDeleted: false; error: "NOT_SIGNED_IN" | "ACCOUNT_DELETION_FAILED" }
+> {
+  // The authenticated, transactional RPC is the only deletion authority. Never
+  // substitute partial profile/document erasure for deleting the auth account.
+  let supabase: Awaited<ReturnType<typeof createClient>>;
+  try {
+    supabase = await createClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { success: false, accountDeleted: false, error: "NOT_SIGNED_IN" };
+    }
+    const { error } = await supabase.rpc("delete_own_account");
+    if (error) {
+      return { success: false, accountDeleted: false, error: "ACCOUNT_DELETION_FAILED" };
+    }
+  } catch {
+    return { success: false, accountDeleted: false, error: "ACCOUNT_DELETION_FAILED" };
+  }
+
+  // Deletion is already committed. Cleanup failure must not invite a second
+  // destructive attempt or misrepresent the account as still present.
+  try {
+    await supabase.auth.signOut();
+  } catch {
+    // Auth account deletion remains successful even if cookie cleanup fails.
+  }
+  revalidatePath("/", "layout");
+  return { success: true, accountDeleted: true };
 }
 
 export async function logout() {

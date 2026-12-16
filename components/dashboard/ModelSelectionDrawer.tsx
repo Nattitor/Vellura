@@ -19,33 +19,27 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { 
-  Search, 
-  Check, 
-  Sparkles, 
-  Cpu, 
-  Sliders, 
-  Zap, 
-  Brain, 
-  Globe, 
-  Layers,
-  Settings2,
+import {
+  Search,
+  Check,
   Key,
   KeyRound,
-  ShieldAlert,
   ShieldCheck,
   ArrowRight,
+  SlidersHorizontal,
 } from "lucide-react";
-import { 
-  AI_MODELS, 
-  AI_PROVIDERS, 
-  AIProviderId, 
-  AIModelDefinition, 
+import {
+  AI_PROVIDERS,
+  AIProviderId,
+  AIModelDefinition,
   DEFAULT_SPEED_MODEL,
-  getModelDescription 
+  getModelDescription,
 } from "@/utils/ai-models";
 import { useLanguage } from "@/components/providers/language-provider";
+import { useModelCatalog } from "@/components/providers/model-catalog-provider";
+import { getModelCatalogCopy } from "@/utils/i18n/model-catalog-copy";
 
 interface ModelSelectionDrawerProps {
   open: boolean;
@@ -54,7 +48,6 @@ interface ModelSelectionDrawerProps {
   selectedProvider: AIProviderId;
   temperature: number;
   customDirectives: string;
-  isExpertMode: boolean;
   configuredProviders?: string[];
   onApply: (params: {
     modelId: string;
@@ -72,26 +65,38 @@ export function ModelSelectionDrawer({
   selectedProvider,
   temperature: initialTemp,
   customDirectives: initialDirectives,
-  isExpertMode,
   configuredProviders = [],
   onApply,
 }: ModelSelectionDrawerProps) {
   const { t, language } = useLanguage();
+  const {
+    models,
+    configuredProviders: catalogConfiguredProviders,
+    providerStatus,
+    isRefreshing,
+    refresh,
+  } = useModelCatalog();
+  const configuredProviderIds = catalogConfiguredProviders ?? configuredProviders;
+  const copy = (key: Parameters<typeof getModelCatalogCopy>[1]) =>
+    getModelCatalogCopy(language, key);
   const router = useRouter();
+
   const [activeTab, setActiveTab] = useState<"models" | "parameters">("models");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<string>("all");
+  const [visibleLimit, setVisibleLimit] = useState(60);
+  const [limitFilterKey, setLimitFilterKey] = useState("");
   const [currentModel, setCurrentModel] = useState(selectedModel);
   const [currentProvider, setCurrentProvider] = useState<AIProviderId>(selectedProvider);
   const [temp, setTemp] = useState(initialTemp);
   const [directives, setDirectives] = useState(initialDirectives);
   const [showBYOKWarning, setShowBYOKWarning] = useState(false);
+
   const pillsRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
-  // Sync state when opened
   const handleOpenState = (newOpen: boolean) => {
     if (newOpen) {
       setCurrentModel(selectedModel);
@@ -104,36 +109,44 @@ export function ModelSelectionDrawer({
     onOpenChange(newOpen);
   };
 
+  const filterKey = `${activeFilter}:${searchQuery}`;
+  const visibleCount = limitFilterKey === filterKey ? visibleLimit : 60;
+  const handleShowMore = () => {
+    const nextLimit = limitFilterKey === filterKey ? visibleLimit + 60 : 120;
+    setLimitFilterKey(filterKey);
+    setVisibleLimit(nextLimit);
+  };
+
   const filteredModels = useMemo(() => {
-    return AI_MODELS.filter((m) => {
-      // Filter by Provider
+    return models.filter((m) => {
       if (activeFilter !== "all" && m.provider !== activeFilter) {
         return false;
       }
-      // Filter by Search Query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
           m.name.toLowerCase().includes(q) ||
           m.id.toLowerCase().includes(q) ||
-          m.description.toLowerCase().includes(q) ||
+          (m.description || "").toLowerCase().includes(q) ||
           (m.badge && m.badge.toLowerCase().includes(q))
         );
       }
       return true;
     });
-  }, [activeFilter, searchQuery]);
+  }, [activeFilter, searchQuery, models]);
 
-  // Keep the active filter pill visible in the single-row swipe strip (mobile)
   useEffect(() => {
     const el = pillsRef.current?.querySelector('[data-active="true"]');
     if (el) {
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", inline: "center", block: "nearest" });
+      el.scrollIntoView({
+        behavior: reduce ? "auto" : "smooth",
+        inline: "center",
+        block: "nearest",
+      });
     }
   }, [activeFilter]);
 
-  // Compact the header when the list scrolls (sentinel: fires once per crossing, no re-render)
   useEffect(() => {
     if (!open) return;
     const header = headerRef.current;
@@ -155,20 +168,6 @@ export function ModelSelectionDrawer({
     setCurrentProvider(model.provider);
   };
 
-  const handleApplyClick = () => {
-    const selectedObj = AI_MODELS.find((m) => m.id === currentModel);
-    const requiresKey = selectedObj && !selectedObj.isFree;
-    const hasKey = configuredProviders.includes(currentProvider);
-
-    // If model requires BYOK and user has NOT configured this provider key yet
-    if (requiresKey && !hasKey) {
-      setShowBYOKWarning(true);
-      return;
-    }
-
-    commitApply(currentModel, currentProvider, temp, directives, true);
-  };
-
   const commitApply = (
     modelId: string,
     providerId: AIProviderId,
@@ -186,6 +185,22 @@ export function ModelSelectionDrawer({
     onOpenChange(false);
   };
 
+  const handleApplyClick = () => {
+    const selectedObj = models.find(
+      (m) => m.id === currentModel && m.provider === currentProvider
+    );
+    if (!selectedObj) return;
+    const requiresKey = !(selectedObj.platformAvailable ?? selectedObj.isFree);
+    const hasKey = configuredProviderIds.includes(currentProvider);
+
+    if (requiresKey && !hasKey) {
+      setShowBYOKWarning(true);
+      return;
+    }
+
+    commitApply(currentModel, currentProvider, temp, directives, true);
+  };
+
   const handleResetToStandard = () => {
     commitApply(DEFAULT_SPEED_MODEL, "groq", 0.7, "", false);
   };
@@ -201,338 +216,416 @@ export function ModelSelectionDrawer({
     router.push("/dashboard/settings?tab=advanced");
   };
 
-  const getProviderIcon = (provider: AIProviderId) => {
-    switch (provider) {
-      case "google":
-        return <Sparkles className="w-4 h-4 text-cyan-400" />;
-      case "openai":
-        return <Cpu className="w-4 h-4 text-emerald-400" />;
-      case "anthropic":
-        return <Brain className="w-4 h-4 text-amber-400" />;
-      case "deepseek":
-        return <Zap className="w-4 h-4 text-blue-400" />;
-      case "openrouter":
-        return <Globe className="w-4 h-4 text-purple-400" />;
-      case "groq":
-        return <Zap className="w-4 h-4 text-orange-400" />;
-      default:
-        return <Cpu className="w-4 h-4 text-zinc-400" />;
-    }
-  };
+  const providerList = Array.from(new Set(models.map((m) => m.provider)))
+    .map((id) => AI_PROVIDERS[id])
+    .filter((provider): provider is NonNullable<typeof provider> => Boolean(provider));
 
-  const providerList = Object.values(AI_PROVIDERS);
-  const selectedModelObj = AI_MODELS.find((m) => m.id === currentModel);
+  const selectedModelObj = models.find(
+    (m) => m.id === currentModel && m.provider === currentProvider
+  );
+  const selectedRequiresKey =
+    !!selectedModelObj && !(selectedModelObj.platformAvailable ?? selectedModelObj.isFree);
+  const selectedMissingKey =
+    selectedRequiresKey && !configuredProviderIds.includes(currentProvider);
+
+  const firstUpdatedAt = Object.values(providerStatus).find((s) => s?.updatedAt)?.updatedAt;
 
   return (
     <>
       <Sheet open={open} onOpenChange={handleOpenState}>
-        <SheetContent side="right" className="w-full sm:max-w-xl md:max-w-2xl bg-zinc-950/95 border-l border-white/15 p-0 flex flex-col h-full overflow-hidden shadow-2xl backdrop-blur-xl">
-          
-          {/* Header with Navigation Tabs (compacts on scroll: title/desc collapse, tabs+search stay) */}
-          <div ref={headerRef} data-compact="false" className="group border-b border-white/10 shrink-0 p-4 sm:p-6 space-y-4 data-[compact=true]:p-3 data-[compact=true]:space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="space-y-1">
-                <SheetTitle className="font-semibold text-white flex items-center gap-2.5 text-xl group-data-[compact=true]:text-base">
-                  <Sliders className="w-5 h-5 text-cyan-400" />
-                  <span>{t.workspace.expertModalTitle}</span>
-                </SheetTitle>
-                <div className="max-h-12 overflow-hidden opacity-100 motion-safe:transition-[max-height,opacity] motion-safe:duration-150 motion-safe:ease-out group-data-[compact=true]:max-h-0 group-data-[compact=true]:opacity-0">
-                  <div className="overflow-hidden">
-                    <SheetDescription className="text-xs text-zinc-400">
-                      {t.workspace.expertModalDesc}
-                    </SheetDescription>
-                  </div>
-                </div>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-xl md:max-w-2xl p-0 flex flex-col h-full overflow-hidden"
+        >
+          <div
+            ref={headerRef}
+            data-compact="false"
+            className="group border-b border-border shrink-0 p-4 sm:p-6 space-y-4 data-[compact=true]:p-3 data-[compact=true]:space-y-2.5 pr-14"
+          >
+            <SheetHeader className="space-y-1">
+              <SheetTitle className="font-serif font-semibold text-foreground flex items-center gap-2 text-xl group-data-[compact=true]:text-base">
+                <SlidersHorizontal className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                <span>{t.workspace.expertModalTitle}</span>
+              </SheetTitle>
+              <div className="max-h-14 overflow-hidden group-data-[compact=true]:max-h-0 group-data-[compact=true]:opacity-0 transition-opacity duration-150">
+                <SheetDescription className="text-xs text-muted-foreground text-pretty">
+                  {t.workspace.expertModalDesc}
+                </SheetDescription>
               </div>
-            </div>
+            </SheetHeader>
 
-            {/* Navigation Tabs (Models vs Parameters) — full-width 2-col on phones */}
-            <div className="grid grid-cols-2 items-center gap-2 border-b border-white/10 pb-2">
+            <div
+              role="tablist"
+              aria-label={t.workspace.expertModalTitle}
+              className="grid grid-cols-2 items-center gap-2 border-b border-border pb-3"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={activeTab === "models"}
                 onClick={() => setActiveTab("models")}
-                className={`touch-target flex items-center justify-center gap-2 px-2 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`min-h-11 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   activeTab === "models"
-                    ? "bg-white text-zinc-950 shadow-[0_0_12px_rgba(255,255,255,0.2)]"
-                    : "text-zinc-400 hover:text-white hover:bg-white/5"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
                 }`}
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>{t.workspace.drawerTabsModels || "Modelos de IA"} ({AI_MODELS.length})</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("parameters")}
-                className={`touch-target flex items-center justify-center gap-2 px-2 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === "parameters"
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-400/50 shadow-[0_0_12px_rgba(6,182,212,0.2)]"
-                    : "text-zinc-400 hover:text-white hover:bg-white/5"
-                }`}
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>{t.workspace.drawerTabsParams || "Parámetros & Ajustes"}</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-white/10 text-cyan-300 font-mono">
-                  T: {temp}
+                <span className="tabular-nums">
+                  {t.workspace.drawerTabsModels} ({models.length})
                 </span>
               </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "parameters"}
+                onClick={() => setActiveTab("parameters")}
+                className={`min-h-11 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  activeTab === "parameters"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
+                }`}
+              >
+                <span>{t.workspace.drawerTabsParams}</span>
+                <span className="text-xs opacity-85 tabular-nums">T: {temp}</span>
+              </button>
             </div>
 
-            {/* Search & Filter pills (Visible only on Models Tab) */}
             {activeTab === "models" && (
-              <div className="space-y-2 sm:space-y-3 pt-1 animate-in fade-in duration-150">
-                {/* Search Box */}
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-                  <Input
-                    type="text"
-                    placeholder={t.workspace.searchModelsPlaceholder || "Buscar modelo o capacidades..."}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="bg-zinc-900/90 border-white/10 text-white pl-10 h-12 text-base sm:text-xs rounded-xl focus-visible:ring-cyan-500 placeholder:text-zinc-500"
-                  />
-                </div>
-
-                {/* Filter Pills (single swipe row on phones, wrapped grid on sm+) */}
-                <div ref={pillsRef} className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  <button
+              <>
+                <div
+                  className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span>
+                    {isRefreshing
+                      ? copy("refreshing")
+                      : Object.values(providerStatus).some((s) => s?.source === "stale")
+                        ? copy("stale")
+                        : models.some((m) => providerStatus[m.provider]?.source === "live")
+                          ? copy("live")
+                          : Object.values(providerStatus).some((s) => s?.source === "unconfigured")
+                            ? copy("unconfigured")
+                            : copy("fallback")}
+                  </span>
+                  <Button
                     type="button"
-                    onClick={() => setActiveFilter("all")}
-                    data-active={activeFilter === "all" ? "true" : undefined}
-                    className={`inline-flex items-center min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                      activeFilter === "all"
-                        ? "bg-white text-zinc-950 shadow-[0_0_12px_rgba(255,255,255,0.2)]"
-                        : "bg-zinc-900/80 text-zinc-400 hover:text-white border border-white/5"
-                    }`}
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void refresh(true)}
+                    disabled={isRefreshing}
+                    aria-label={copy("refresh")}
+                    className="min-h-9 px-2.5 text-xs cursor-pointer"
                   >
-                    {t.workspace.filterAll || "Todos"} ({AI_MODELS.length})
-                  </button>
-
-                  {providerList.map((p) => {
-                    const count = AI_MODELS.filter((m) => m.provider === p.id).length;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setActiveFilter(p.id)}
-                        data-active={activeFilter === p.id ? "true" : undefined}
-                        className={`inline-flex items-center min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all gap-1.5 cursor-pointer ${
-                          activeFilter === p.id
-                            ? "bg-cyan-500/20 text-cyan-300 border border-cyan-400/50 shadow-[0_0_12px_rgba(6,182,212,0.2)]"
-                            : "bg-zinc-900/80 text-zinc-400 hover:text-white border border-white/5"
-                        }`}
-                      >
-                        <span>{p.name}</span>
-                        <span className="text-[10px] opacity-70">({count})</span>
-                      </button>
-                    );
-                  })}
+                    {isRefreshing ? copy("refreshing") : copy("refresh")}
+                  </Button>
+                  {firstUpdatedAt && (
+                    <span className="tabular-nums">
+                      {copy("updated")}:{" "}
+                      {new Intl.DateTimeFormat(language).format(new Date(firstUpdatedAt))}
+                    </span>
+                  )}
                 </div>
-              </div>
+
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search
+                      className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      type="text"
+                      aria-label={t.workspace.searchModelsPlaceholder}
+                      placeholder={t.workspace.searchModelsPlaceholder}
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setVisibleLimit(60);
+                        setLimitFilterKey(`${activeFilter}:${e.target.value}`);
+                      }}
+                      className="pl-10 h-11 text-base sm:text-xs"
+                    />
+                  </div>
+
+                  <div
+                    ref={pillsRef}
+                    className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 pb-1 -mx-4 px-4 sm:mx-0 sm:px-0 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFilter("all");
+                        setVisibleLimit(60);
+                        setLimitFilterKey(`all:${searchQuery}`);
+                      }}
+                      data-active={activeFilter === "all" ? "true" : undefined}
+                      className={`inline-flex items-center min-h-11 sm:min-h-9 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                        activeFilter === "all"
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
+                      }`}
+                    >
+                      {t.workspace.filterAll} ({models.length})
+                    </button>
+
+                    {providerList.map((p) => {
+                      const count = models.filter((m) => m.provider === p.id).length;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveFilter(p.id);
+                            setVisibleLimit(60);
+                            setLimitFilterKey(`${p.id}:${searchQuery}`);
+                          }}
+                          data-active={activeFilter === p.id ? "true" : undefined}
+                          className={`inline-flex items-center min-h-11 sm:min-h-9 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors gap-1.5 cursor-pointer ${
+                            activeFilter === p.id
+                              ? "bg-primary text-primary-foreground"
+                              : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
+                          }`}
+                        >
+                          <span>{p.name}</span>
+                          <span className="text-xs opacity-80 tabular-nums">({count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
             )}
           </div>
 
-          {/* Middle Content Area (Constrained flex-1 with native smooth overflow scroll) */}
           <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
             <div ref={sentinelRef} aria-hidden className="h-px w-full shrink-0" />
             {activeTab === "models" ? (
-              /* TAB 1: MODEL CATALOG (Google AI Studio Cards) */
               <div className="space-y-3 pb-4">
-                {/* Privacy & Zero-Retention Notice */}
-                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-cyan-950/20 border border-cyan-500/20 text-[11px] text-zinc-300 leading-relaxed">
-                  <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-                  <span>{t.workspace.freeModelPrivacyNotice}</span>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3">
-                {filteredModels.map((m) => {
-                  const isSelected = currentModel === m.id;
-                  const isBYOK = !m.isFree;
-                  const hasKey = configuredProviders.includes(m.provider);
-
-                  return (
-                    <div
-                      key={m.id}
-                      onClick={() => handleSelectModel(m)}
-                      className={`p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden group ${
-                        isSelected
-                          ? "bg-cyan-950/25 border-cyan-500/60 shadow-[0_0_20px_rgba(6,182,212,0.15)] ring-1 ring-cyan-400/30"
-                          : "bg-zinc-900/40 border-white/10 hover:border-white/20 hover:bg-zinc-900/70"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0 flex-1">
-                          <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
-                            isSelected 
-                              ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-300"
-                              : "bg-zinc-800/80 border-white/10 text-zinc-400 group-hover:text-white"
-                          }`}>
-                            {getProviderIcon(m.provider)}
-                          </div>
-
-                          <div className="space-y-1 min-w-0 flex-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h4 className={`text-sm font-semibold truncate ${
-                                isSelected ? "text-white" : "text-zinc-200 group-hover:text-white"
-                              }`}>
-                                {m.name}
-                              </h4>
-
-                              {/* Badge Color Logic */}
-                              {m.badge && (
-                                <span className={`text-[9px] font-semibold px-2 py-0.5 rounded-full ${
-                                  isBYOK
-                                    ? "bg-amber-950/80 border border-amber-500/40 text-amber-300"
-                                    : "bg-cyan-950/80 border border-cyan-500/30 text-cyan-300"
-                                }`}>
-                                  {m.badge === "Free Tier" ? (t.workspace.freeTierBadge || "Free Tier") : m.badge}
-                                </span>
-                              )}
-
-                              {/* Free Tier vs BYOK Badge */}
-                              {m.isFree ? (
-                                <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/30 text-emerald-300">
-                                  {t.workspace.freeTierBadge || "Free Tier"}
-                                </span>
-                              ) : (
-                                <span className={`text-[9px] font-semibold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
-                                  hasKey 
-                                    ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-300"
-                                    : "bg-zinc-900 border-amber-500/30 text-amber-400/90"
-                                }`}>
-                                  <Key className="w-2.5 h-2.5" />
-                                  <span>{hasKey ? (t.workspace.keyConnectedBadge || "Clave Conectada") : (t.workspace.keyRequiredBadge || "Requiere Clave")}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            <p className="text-xs text-zinc-400 leading-relaxed line-clamp-2">
-                              {getModelDescription(m.id, language)}
-                            </p>
-
-                            <div className="flex items-center gap-3 pt-1 text-[11px] text-zinc-500 font-mono min-w-0">
-                              <span className="truncate">ID: {m.id}</span>
-                              <span>•</span>
-                              <span>{AI_PROVIDERS[m.provider]?.name || m.provider}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Selected Checkmark */}
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border transition-all ${
-                          isSelected
-                            ? "bg-cyan-500 border-cyan-400 text-zinc-950"
-                            : "border-white/10 text-transparent"
-                        }`}>
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {filteredModels.length === 0 && (
-                  <div className="py-16 text-center space-y-2">
-                    <Search className="w-8 h-8 text-zinc-600 mx-auto" />
-                    <p className="text-sm text-zinc-400">
-                      {t.workspace.noModelsFound || "No se encontraron modelos para tu búsqueda."}
-                    </p>
-                    <button
+                {selectedMissingKey && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-700/30 flex flex-wrap items-center justify-between gap-3 text-xs text-foreground"
+                  >
+                    <span>{copy("requiresKey")}</span>
+                    <Button
                       type="button"
-                      onClick={() => { setSearchQuery(""); setActiveFilter("all"); }}
-                      className="text-xs text-cyan-400 hover:underline cursor-pointer"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleGoToSettings}
+                      className="min-h-9 text-xs cursor-pointer"
                     >
-                      {t.workspace.filterAll || "Todos"}
-                    </button>
+                      {t.workspace.goToSettingsBtn}
+                    </Button>
                   </div>
                 )}
+
+                {!selectedModelObj && (
+                  <p
+                    role="alert"
+                    className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-700/30 text-xs text-foreground"
+                  >
+                    {copy("unavailable")}
+                  </p>
+                )}
+
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-secondary/60 border border-border text-xs text-muted-foreground leading-relaxed">
+                  <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+                  <span className="text-pretty">{t.workspace.freeModelPrivacyNotice}</span>
+                </div>
+
+                <div
+                  role="radiogroup"
+                  aria-label={t.workspace.drawerTabsModels}
+                  className="grid grid-cols-1 gap-2.5"
+                >
+                  {filteredModels.slice(0, visibleCount).map((m) => {
+                    const isSelected =
+                      currentModel === m.id && currentProvider === m.provider;
+                    const requiresKey = !(m.platformAvailable ?? m.isFree);
+                    const hasKey = configuredProviderIds.includes(m.provider);
+
+                    return (
+                      <button
+                        key={`${m.provider}:${m.id}`}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => handleSelectModel(m)}
+                        className={`w-full text-left p-4 rounded-lg border transition-colors cursor-pointer flex items-start justify-between gap-3 ${
+                          isSelected
+                            ? "bg-accent border-primary ring-1 ring-primary"
+                            : "bg-card border-border hover:bg-secondary/50"
+                        }`}
+                      >
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-foreground">
+                              {m.name}
+                            </span>
+
+                            {requiresKey ? (
+                              <span
+                                className={`text-xs font-medium px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
+                                  hasKey
+                                    ? "bg-emerald-500/10 border-emerald-700/30 text-emerald-800 dark:text-emerald-300"
+                                    : "bg-amber-500/10 border-amber-700/30 text-amber-800 dark:text-amber-300"
+                                }`}
+                              >
+                                <Key className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  {hasKey
+                                    ? t.workspace.keyConnectedBadge
+                                    : t.workspace.keyRequiredBadge}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-secondary border border-border text-secondary-foreground">
+                                {m.isFree ? t.workspace.freeTierBadge : copy("included")}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2 text-pretty">
+                            {m.description || getModelDescription(m.id, language)}
+                          </p>
+
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono min-w-0">
+                            <span className="truncate">{m.id}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-sans shrink-0">
+                              {AI_PROVIDERS[m.provider]?.name || m.provider}
+                            </span>
+                          </div>
+                        </div>
+
+                        <span
+                          aria-hidden="true"
+                          className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border mt-0.5 ${
+                            isSelected
+                              ? "bg-primary border-primary text-primary-foreground"
+                              : "border-border text-transparent"
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {filteredModels.length > visibleCount && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleShowMore}
+                      className="w-full min-h-11 text-xs cursor-pointer"
+                    >
+                      {copy("showMore")} ({filteredModels.length - visibleCount})
+                    </Button>
+                  )}
+
+                  {filteredModels.length === 0 && (
+                    <div className="py-14 text-center space-y-2">
+                      <Search className="w-7 h-7 text-muted-foreground mx-auto" aria-hidden="true" />
+                      <p className="text-sm text-muted-foreground">
+                        {t.workspace.noModelsFound}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setActiveFilter("all");
+                        }}
+                        className="text-xs font-medium text-primary hover:underline cursor-pointer min-h-9 px-2"
+                      >
+                        {t.workspace.filterAll}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
-              /* TAB 2: ADVANCED GENERATION PARAMETERS */
-              <div className="space-y-6 animate-in fade-in duration-200">
-                
-                {/* Currently Selected Model Summary Card */}
-                <div className="p-4 rounded-xl bg-zinc-900/50 border border-white/10 space-y-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                    {t.workspace.selectedModelTitle || "Modelo Seleccionado Actualmente"}
-                  </span>
+              <div className="space-y-5">
+                <div className="p-4 rounded-lg bg-secondary/50 border border-border space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t.workspace.selectedModelTitle}
+                  </div>
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-300">
-                        {getProviderIcon(currentProvider)}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-foreground truncate">
+                        {selectedModelObj?.name || currentModel}
                       </div>
-                      <div>
-                        <h4 className="text-sm font-semibold text-white truncate">{selectedModelObj?.name || currentModel}</h4>
-                        <p className="text-xs text-zinc-400 font-mono">{t.workspace.providerLabel || "Proveedor"}: {currentProvider}</p>
-                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {AI_PROVIDERS[currentProvider]?.name || currentProvider}
+                      </p>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => setActiveTab("models")}
-                      className="text-xs text-cyan-400 hover:underline cursor-pointer font-medium"
+                      className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
                     >
-                      {t.workspace.switchModelBtn || "Cambiar modelo"}
-                    </button>
+                      {t.workspace.switchModelBtn}
+                    </Button>
                   </div>
                 </div>
 
-                {/* Creativity / Temperature Slider */}
-                <div className="bg-zinc-900/40 p-5 rounded-xl border border-white/10 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h4 className="text-sm font-semibold text-white">{t.workspace.creativity}</h4>
-                      <p className="text-xs text-zinc-400 mt-0.5">{t.workspace.creativityDesc || "Controla la aleatoriedad y variabilidad en la redacción."}</p>
-                    </div>
-                    <span className="text-base font-bold font-mono text-cyan-400 px-3 py-1 bg-cyan-950/50 border border-cyan-500/30 rounded-lg">
+                <div className="p-4 rounded-lg bg-card border border-border space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="drawer-temperature" className="text-sm font-semibold text-foreground">
+                      {t.workspace.creativity}
+                    </Label>
+                    <span className="text-sm font-semibold text-foreground px-2.5 py-0.5 bg-secondary rounded-md tabular-nums">
                       {temp}
                     </span>
                   </div>
-
-                  <div className="pt-2 space-y-2">
-                    <input
-                      type="range"
-                      min="0.2"
-                      max="1.0"
-                      step="0.1"
-                      value={temp}
-                      onChange={(e) => setTemp(parseFloat(e.target.value))}
-                      className="w-full accent-cyan-400 cursor-pointer touch-target"
-                    />
-                    <div className="flex flex-col gap-1 sm:flex-row sm:justify-between text-[11px] text-zinc-400 font-mono pt-1">
-                      <span>{t.workspace.tempStructured || "0.2 (Estructurado & Analítico)"}</span>
-                      <span>{t.workspace.tempRecommended || "0.7 (Recomendado)"}</span>
-                      <span>{t.workspace.tempCreative || "1.0 (Creativo & Audaz)"}</span>
-                    </div>
+                  <p className="text-xs text-muted-foreground text-pretty">
+                    {t.workspace.creativityDesc}
+                  </p>
+                  <input
+                    id="drawer-temperature"
+                    type="range"
+                    min="0.2"
+                    max="1.0"
+                    step="0.1"
+                    value={temp}
+                    onChange={(e) => setTemp(parseFloat(e.target.value))}
+                    className="w-full accent-[var(--primary)] cursor-pointer min-h-11"
+                  />
+                  <div className="flex flex-col gap-1 sm:flex-row sm:justify-between text-xs text-muted-foreground">
+                    <span>{t.workspace.tempStructured}</span>
+                    <span>{t.workspace.tempRecommended}</span>
+                    <span>{t.workspace.tempCreative}</span>
                   </div>
                 </div>
 
-                {/* Custom Directives Textarea */}
-                <div className="bg-zinc-900/40 p-5 rounded-xl border border-white/10 space-y-3">
-                  <div>
-                    <h4 className="text-sm font-semibold text-white">{t.workspace.customDirectives}</h4>
-                    <p className="text-xs text-zinc-400 mt-0.5">{t.workspace.directivesDesc || "Instrucciones persistentes que se inyectan en el prompt para guiar a la IA."}</p>
-                  </div>
-
+                <div className="p-4 rounded-lg bg-card border border-border space-y-2">
+                  <Label htmlFor="drawer-directives" className="text-sm font-semibold text-foreground">
+                    {t.workspace.customDirectives}
+                  </Label>
+                  <p className="text-xs text-muted-foreground text-pretty">
+                    {t.workspace.directivesDesc}
+                  </p>
                   <Textarea
+                    id="drawer-directives"
                     value={directives}
                     onChange={(e) => setDirectives(e.target.value)}
                     placeholder={t.workspace.customDirectivesPlaceholder}
-                    className="bg-zinc-950/80 border-white/10 text-white font-mono text-base sm:text-xs leading-relaxed min-h-[120px] resize-none focus-visible:ring-cyan-500 rounded-lg"
+                    className="min-h-[120px] text-base sm:text-sm leading-relaxed"
                   />
                 </div>
               </div>
             )}
           </div>
 
-          {/* Footer Actions (stacked full-width on phones) */}
-          <div className="p-4 bg-zinc-950 border-t border-white/10 shrink-0 space-y-2.5 pb-safe">
+          <div className="p-4 bg-card border-t border-border shrink-0 space-y-2.5 pb-safe">
             <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2">
               <Button
                 type="button"
                 variant="ghost"
                 onClick={handleResetToStandard}
-                className="h-11 w-full sm:w-auto justify-center text-xs text-zinc-400 hover:text-white hover:bg-white/5 cursor-pointer"
+                className="min-h-11 w-full sm:w-auto justify-center text-xs cursor-pointer"
               >
                 {t.workspace.standardModePrompt}
               </Button>
@@ -540,74 +633,68 @@ export function ModelSelectionDrawer({
               <Button
                 type="button"
                 onClick={handleApplyClick}
-                className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs px-6 h-12 w-full sm:w-auto justify-center rounded-xl font-semibold cursor-pointer shadow-[0_0_15px_rgba(6,182,212,0.3)] transition-all active:scale-95"
+                disabled={!selectedModelObj}
+                className="min-h-11 w-full sm:w-auto justify-center px-6 text-sm font-medium cursor-pointer"
               >
                 {t.workspace.applyAndClose}
               </Button>
             </div>
-            
-            <p className="text-[11px] text-zinc-400 text-center leading-relaxed">
-              {t.workspace.byokUnlimitedDrawerHint || "✨ Al usar modelos BYOK con tus claves API, disfrutas de generaciones 100% ilimitadas sin consumir tu cuota diaria."}
+
+            <p className="text-xs text-muted-foreground text-center leading-relaxed text-pretty">
+              {t.workspace.byokUnlimitedDrawerHint}
             </p>
           </div>
         </SheetContent>
       </Sheet>
 
-      {/* Premium BYOK Missing API Key Warning Modal */}
       <Dialog open={showBYOKWarning} onOpenChange={setShowBYOKWarning}>
-        <DialogContent className="bg-zinc-950 border border-amber-500/40 text-white w-[calc(100vw-2rem)] sm:w-full sm:max-w-md max-h-[85dvh] overflow-y-auto p-4 sm:p-6 rounded-2xl shadow-2xl">
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:w-full sm:max-w-md max-h-[85dvh] overflow-y-auto p-6 rounded-xl">
           <DialogHeader className="space-y-3">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shadow-[0_0_20px_rgba(245,158,11,0.2)]">
-              <KeyRound className="w-7 h-7 text-amber-400" />
+            <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-700/25 flex items-center justify-center">
+              <KeyRound className="w-6 h-6 text-amber-700 dark:text-amber-400" aria-hidden="true" />
             </div>
 
             <div className="text-center space-y-1.5">
-              <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-950/80 border border-amber-500/30 text-amber-300 inline-block">
-                {t.workspace.proModelRequiredBadge || "Modelo Pro / BYOK Requerido"}
-              </span>
-              <DialogTitle className="text-lg font-bold text-white">
-                {t.workspace.apiKeyRequiredTitle || "Clave API Requerida"}
+              <DialogTitle className="font-serif text-xl font-semibold text-foreground">
+                {t.workspace.apiKeyRequiredTitle}
               </DialogTitle>
-              <DialogDescription className="text-xs text-zinc-300 leading-relaxed pt-1">
-                {selectedModelObj?.name || currentModel} ({AI_PROVIDERS[currentProvider]?.name || currentProvider}) - {t.workspace.byokErrorWarning || "Este modelo requiere que configures tu propia clave API."}
+              <DialogDescription className="text-xs text-muted-foreground leading-relaxed text-pretty">
+                {selectedModelObj?.name || currentModel} (
+                {AI_PROVIDERS[currentProvider]?.name || currentProvider}) —{" "}
+                {t.workspace.byokErrorWarning}
               </DialogDescription>
             </div>
           </DialogHeader>
 
-          <div className="p-3 bg-zinc-900/60 rounded-xl border border-white/5 space-y-1.5 my-2">
-            <p className="text-[11px] text-zinc-400 leading-relaxed">
-              {t.workspace.apiKeyRequiredNotice || "💡 Tus claves se guardan de forma encriptada y nunca se comparten."}
-            </p>
-          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed bg-secondary/50 border border-border rounded-lg p-3 text-pretty">
+            {t.workspace.apiKeyRequiredNotice}
+          </p>
 
-          <DialogFooter className="flex flex-col sm:flex-col gap-2 pt-2">
+          <DialogFooter className="flex flex-col sm:flex-col gap-2 bg-transparent border-0 p-0 m-0 pt-2">
             <Button
               type="button"
               onClick={handleGoToSettings}
-              className="w-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-zinc-950 font-bold text-xs h-12 rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-[0_0_15px_rgba(245,158,11,0.3)] active:scale-98 transition-all"
+              className="w-full min-h-11 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>{t.workspace.goToSettingsBtn || "Ir a Ajustes para Añadir Clave"}</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>{t.workspace.goToSettingsBtn}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Button>
 
             <Button
               type="button"
               variant="outline"
               onClick={handleSelectFreeAndApply}
-              className="w-full border-white/10 hover:bg-white/5 text-zinc-300 text-xs h-11 rounded-xl cursor-pointer"
+              className="w-full min-h-11 text-xs cursor-pointer"
             >
-              {t.workspace.useFreeModelBtn || "⚡ Usar Modelo Gratuito (Qwen3.8 27B)"}
+              {t.workspace.useFreeModelBtn}
             </Button>
 
             <button
               type="button"
-              onClick={() => {
-                setShowBYOKWarning(false);
-                commitApply(currentModel, currentProvider, temp, directives, true);
-              }}
-              className="text-[11px] text-zinc-500 hover:text-zinc-300 text-center py-1 transition-colors cursor-pointer"
+              onClick={() => setShowBYOKWarning(false)}
+              className="text-xs text-muted-foreground hover:text-foreground text-center min-h-11 transition-colors cursor-pointer"
             >
-              {t.workspace.continueWithoutKeyBtn || "Continuar y configurar clave más tarde"}
+              {t.workspace.continueWithoutKeyBtn}
             </button>
           </DialogFooter>
         </DialogContent>

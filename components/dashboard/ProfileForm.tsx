@@ -1,51 +1,135 @@
 "use client";
 
 import { useState, useTransition, useRef, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { updateResume } from "@/app/actions/profile";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { Loader2, CheckCircle2, Camera, Trash2, User, FileUp, Sparkles, Brain, Search, FileText, UploadCloud, ShieldCheck } from "lucide-react";
+import { Label } from "@/components/ui/label";
+import {
+  Loader2,
+  CheckCircle2,
+  Camera,
+  Trash2,
+  User,
+  FileUp,
+  UploadCloud,
+  ShieldCheck,
+} from "lucide-react";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { useLanguage } from "@/components/providers/language-provider";
 import { useAvatar } from "@/components/providers/avatar-provider";
 import { languageLabels } from "@/utils/i18n/dictionaries";
+import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { toast } from "sonner";
+import { MAX_PROFILE_DRAFT_LENGTH, readProfileDraft, writeProfileDraft } from "@/utils/profile-draft";
+import { getProfileDraftCopy } from "@/utils/i18n/profile-draft-copy";
 
-export function ProfileForm({ 
-  initialResume = "", 
-  outputLanguage = "English" 
-}: { 
-  initialResume?: string; 
-  outputLanguage?: string; 
-}) {
+type ProfileFormProps = {
+  initialResume?: string;
+  outputLanguage?: string;
+  draftScope?: string;
+};
+
+export function ProfileForm(props: ProfileFormProps) {
+  return <ScopedProfileForm key={props.draftScope || "local-preview"} {...props} />;
+}
+
+function ScopedProfileForm({
+  initialResume = "",
+  outputLanguage = "English",
+  draftScope = "local-preview",
+}: ProfileFormProps) {
+  const router = useRouter();
   const { language, outputLanguage: contextOutputLang, t } = useLanguage();
-  const pageLanguage = language || "Spanish";
-  const localizedTargetLangName = languageLabels[language]?.[pageLanguage] || pageLanguage;
+  const copy = getProfileDraftCopy(language);
+  const targetOutputLang = normalizeOutputLanguage(
+    contextOutputLang || outputLanguage,
+    language
+  );
+  const localizedTargetLangName =
+    languageLabels[language]?.[targetOutputLang] || targetOutputLang;
 
   const { avatarUrl, uploadAvatar, removeAvatar } = useAvatar();
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const cvFileInputRef = useRef<HTMLInputElement>(null);
+
   const [resume, setResume] = useState(initialResume);
+  const [savedResume, setSavedResume] = useState(initialResume);
   const [isPending, startTransition] = useTransition();
   const [status, setStatus] = useState<"idle" | "success" | "error">("idle");
   const [errorMessage, setErrorMessage] = useState("");
   const [isParsing, setIsParsing] = useState(false);
-  const [parsingStep, setParsingStep] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
-  const [highlightPulse, setHighlightPulse] = useState(false);
-  const [autoTranslate, setAutoTranslate] = useState(true);
+  const [autoTranslate, setAutoTranslate] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const [draftAvailable, setDraftAvailable] = useState(true);
+  const [restored, setRestored] = useState(false);
+  const [previousInitialResume, setPreviousInitialResume] = useState(initialResume);
+  const mountedRef = useRef(false);
+  const operationRef = useRef(false);
+  const parseAbortRef = useRef<AbortController | null>(null);
 
-  // Rotating parsing step animation
+  // RSC refresh may update the saved baseline, never overwrite pending local edits.
+  if (previousInitialResume !== initialResume) {
+    setPreviousInitialResume(initialResume);
+    setSavedResume(initialResume);
+    if (resume === savedResume) setResume(initialResume);
+  }
+
+  const hasUnsavedChanges = resume !== savedResume;
+
   useEffect(() => {
-    if (isParsing) {
-      const interval = setInterval(() => {
-        setParsingStep((s) => (s + 1) % 3);
-      }, 2200);
-      return () => clearInterval(interval);
-    } else {
-      setParsingStep(0);
+    mountedRef.current = true;
+    // Browser storage is read only after hydration, before editing or writing.
+    /* eslint-disable react-hooks/set-state-in-effect */
+    try {
+      const draft = readProfileDraft(window.sessionStorage, draftScope, initialResume);
+      if (draft.text !== null) {
+        setResume(draft.text);
+        setRestored(true);
+      }
+      setDraftAvailable(draft.available);
+    } catch {
+      setDraftAvailable(false);
     }
-  }, [isParsing]);
+    setDraftReady(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    return () => {
+      mountedRef.current = false;
+      parseAbortRef.current?.abort();
+      // A server save cannot be cancelled here. Keep its draft until a later
+      // mount can compare it with the actual saved server value.
+    };
+    // ScopedProfileForm remounts for a different identity. Prop refresh is handled above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftScope]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedChanges]);
+
+  const persistDraft = (text: string, baseline = savedResume) => {
+    try {
+      setDraftAvailable(writeProfileDraft(window.sessionStorage, draftScope, text, baseline));
+    } catch {
+      setDraftAvailable(false);
+    }
+  };
+
+  const changeResume = (text: string) => {
+    if (!draftReady) return;
+    setResume(text);
+    setStatus("idle");
+    setRestored(false);
+    persistDraft(text);
+  };
 
   const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -56,7 +140,7 @@ export function ProfileForm({
   };
 
   const handleCVUpload = async (file: File) => {
-    if (!file) return;
+    if (!file || !draftReady || operationRef.current) return;
 
     const allowedExtensions = [".pdf", ".docx", ".txt", ".md"];
     const hasValidExtension = allowedExtensions.some((ext) =>
@@ -64,20 +148,25 @@ export function ProfileForm({
     );
 
     if (!hasValidExtension) {
-      toast.error(t.settings.cvError || "Please upload a PDF, Word (.docx), or Text (.txt) file.");
+      toast.error(t.settings.cvError);
       return;
     }
 
+    if (resume.trim() && !window.confirm(copy.replace)) return;
+    operationRef.current = true;
+    const controller = new AbortController();
+    parseAbortRef.current = controller;
     setIsParsing(true);
     const formData = new FormData();
     formData.append("file", file);
     formData.append("autoTranslate", autoTranslate ? "true" : "false");
-    formData.append("targetLanguage", pageLanguage);
+    formData.append("targetLanguage", targetOutputLang);
 
     try {
       const response = await fetch("/api/parse-resume", {
         method: "POST",
         body: formData,
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -85,111 +174,124 @@ export function ProfileForm({
         throw new Error(errorText || t.settings.cvError);
       }
 
-      const data = await response.json();
-      if (data.resumeText) {
-        setResume(data.resumeText);
-        setHighlightPulse(true);
-        setTimeout(() => setHighlightPulse(false), 3000);
-        if (data.warning) {
-          toast.info(data.warning, { duration: 6000 });
-        } else {
-          toast.success(t.settings.cvUploaded || "CV subido y estructurado con éxito.");
-        }
-      }
-    } catch (err: any) {
+      const data = (await response.json()) as { resumeText?: string; warning?: string };
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (typeof data.resumeText !== "string" || !data.resumeText.trim() || data.resumeText.length > MAX_PROFILE_DRAFT_LENGTH) throw new Error(copy.invalidImport);
+      changeResume(data.resumeText);
+      toast.info(copy.imported);
+      if (data.warning) toast.warning(data.warning);
+    } catch (err: unknown) {
+      if (!mountedRef.current || controller.signal.aborted) return;
       console.error("Resume parsing error:", err);
-      toast.error(err.message || t.settings.cvError || "Error al procesar el currículum");
+      toast.error(err instanceof Error ? err.message : t.settings.cvError);
     } finally {
-      setIsParsing(false);
+      operationRef.current = false;
+      if (mountedRef.current) setIsParsing(false);
     }
   };
 
   const handleCVFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      handleCVUpload(file);
+      void handleCVUpload(file);
       e.target.value = "";
     }
   };
 
   const handleSave = () => {
+    if (!draftReady || !hasUnsavedChanges || operationRef.current || draftScope === "local-preview") return;
+    operationRef.current = true;
+    const submittedResume = resume;
+    persistDraft(submittedResume);
     setStatus("idle");
     setErrorMessage("");
-    
+
     startTransition(async () => {
-      const result = await updateResume(resume);
-      if (result.error) {
+      try {
+        const result = await updateResume(submittedResume);
+        if (!mountedRef.current) return;
+        if (result.error) {
+          setStatus("error");
+          setErrorMessage(result.error);
+        } else {
+          setSavedResume(submittedResume);
+          persistDraft(submittedResume, submittedResume);
+          setRestored(false);
+          setStatus("success");
+          toast.success(t.settings.saved);
+          router.refresh();
+        }
+      } catch {
+        if (!mountedRef.current) return;
         setStatus("error");
-        setErrorMessage(result.error);
-      } else {
-        setStatus("success");
-        setTimeout(() => setStatus("idle"), 3000);
+        setErrorMessage(copy.saveError);
+      } finally {
+        operationRef.current = false;
       }
     });
   };
 
   return (
-    <div className="w-full space-y-8">
-      {/* Profile Photo Card */}
-      <div className="w-full ethereal-panel p-6 md:p-8 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 relative overflow-hidden">
-        <div className="flex items-center space-x-5">
+    <div className="w-full flex flex-col gap-8">
+      {/* Profile Photo */}
+      <div className="order-2 sm:order-1 w-full border-t border-border pt-8 sm:border-t-0 sm:pt-0 sm:pb-8 sm:border-b sm:border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+        <div className="flex items-center gap-4">
           <input
             type="file"
             ref={avatarFileInputRef}
             onChange={handleAvatarFileChange}
-            accept="image/png, image/jpeg, image/webp, image/gif"
+            accept="image/png, image/jpeg, image/webp"
             className="hidden"
           />
-          <div 
+          <button
+            type="button"
+            aria-label={t.nav.changeAvatar}
             onClick={() => avatarFileInputRef.current?.click()}
-            className="relative group/avatar cursor-pointer rounded-full p-0.5 border border-white/10 hover:border-amethyst-glow/50 transition-all shadow-xl"
+            className="relative group/avatar cursor-pointer rounded-full p-0.5 border border-border hover:border-primary transition-colors touch-target shrink-0"
           >
-            <Avatar className="h-16 w-16 sm:h-20 sm:w-20">
-              {avatarUrl ? (
-                <AvatarImage src={avatarUrl} alt="Profile Avatar" />
-              ) : null}
-              <AvatarFallback className="bg-zinc-900 text-xl font-semibold text-white">
-                <User className="w-8 h-8 text-zinc-500" />
+            <Avatar className="h-16 w-16">
+              {avatarUrl ? <AvatarImage src={avatarUrl} alt={t.settings.profilePhoto} /> : null}
+              <AvatarFallback className="bg-secondary text-foreground">
+                <User className="w-6 h-6 text-muted-foreground" aria-hidden="true" />
               </AvatarFallback>
             </Avatar>
-            <div className="absolute inset-0 bg-black/60 rounded-full flex flex-col items-center justify-center opacity-0 group-hover/avatar:opacity-100 transition-opacity">
-              <Camera className="w-5 h-5 text-white mb-0.5" />
-              <span className="text-[10px] text-zinc-200 font-medium">{t.nav.changeAvatar}</span>
-            </div>
-          </div>
+          </button>
           <div>
-            <h2 className="text-lg font-semibold text-white">{t.settings.profilePhoto}</h2>
-            <p className="text-sm text-zinc-400 max-w-sm mt-0.5">
+            <h2 className="font-serif text-xl font-normal tracking-[-0.01em] text-foreground">
+              {t.settings.profilePhoto}
+            </h2>
+            <p className="text-xs text-muted-foreground max-w-sm mt-1 text-pretty">
               {t.settings.profilePhotoDesc}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center space-x-3 w-full sm:w-auto justify-end">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
           {avatarUrl && (
             <Button
               type="button"
               variant="outline"
               onClick={() => removeAvatar()}
-              className="bg-zinc-900/50 border-white/10 text-zinc-400 hover:text-red-400 hover:border-red-500/30 text-xs px-3 h-11"
+              className="min-h-11 text-xs px-3 cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+              <Trash2 className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
               {t.nav.removeAvatar}
             </Button>
           )}
           <Button
             type="button"
+            variant="outline"
             onClick={() => avatarFileInputRef.current?.click()}
-            className="bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-white text-xs px-4 h-11 shadow-sm"
+            className="min-h-11 text-xs px-4 cursor-pointer"
           >
-            <Camera className="w-3.5 h-3.5 mr-1.5 text-amethyst-glow" />
+            <Camera className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
             {t.settings.uploadPhoto}
           </Button>
         </div>
       </div>
 
-      {/* Master Resume Card with Drag & Drop & AI CV Upload */}
-      <div 
+      {/* Stored Resume */}
+      <div
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragging(true);
@@ -199,13 +301,12 @@ export function ProfileForm({
           e.preventDefault();
           setIsDragging(false);
           const file = e.dataTransfer.files?.[0];
-          if (file) handleCVUpload(file);
+          if (file) void handleCVUpload(file);
         }}
-        className={`w-full ethereal-panel p-4 sm:p-6 md:p-8 rounded-xl flex flex-col space-y-6 relative overflow-hidden transition-all duration-300 ${
-          isDragging ? "ring-2 ring-cyan-400/80 bg-cyan-950/20" : ""
-        } ${highlightPulse ? "ring-2 ring-amethyst-glow shadow-[0_0_30px_rgba(139,92,246,0.3)]" : ""}`}
+        className={`order-1 sm:order-2 w-full flex flex-col space-y-5 relative overflow-hidden transition-colors ${
+          isDragging ? "ring-2 ring-primary bg-accent/30 rounded-lg" : ""
+        }`}
       >
-        {/* Hidden CV File Input */}
         <input
           type="file"
           ref={cvFileInputRef}
@@ -214,111 +315,121 @@ export function ProfileForm({
           className="hidden"
         />
 
-        {/* Drag Overlay */}
         {isDragging && (
-          <div className="absolute inset-0 bg-zinc-950/90 backdrop-blur-md z-30 flex flex-col items-center justify-center space-y-4 border-2 border-dashed border-cyan-400 rounded-xl animate-in fade-in duration-200">
-            <div className="w-16 h-16 rounded-2xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center">
-              <UploadCloud className="w-8 h-8 text-cyan-400 animate-bounce" />
-            </div>
-            <p className="text-base font-semibold text-white">{t.settings.dragDropText}</p>
+          <div className="absolute inset-0 bg-card/95 z-30 flex flex-col items-center justify-center gap-3 border-2 border-dashed border-primary rounded-lg">
+            <UploadCloud className="w-8 h-8 text-primary" aria-hidden="true" />
+            <p className="text-sm font-semibold text-foreground">{t.settings.dragDropText}</p>
           </div>
         )}
 
-        {/* Header with Title and "Upload CV" Button + AutoTranslate Toggle */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
-          <div className="flex flex-col space-y-1">
-            <h2 className="text-xl font-semibold text-white flex items-center gap-2">
-              {t.settings.masterResume}
-            </h2>
-            <p className="text-sm text-zinc-400 max-w-xl">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-serif text-2xl font-normal tracking-[-0.015em] text-foreground text-balance">
+                {t.settings.masterResume}
+              </h2>
+              {hasUnsavedChanges && (
+                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-700/25 text-amber-800 dark:text-amber-300">
+                  {t.settings.unsavedChanges}
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground max-w-xl text-pretty">
               {t.settings.masterResumeDesc}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <label className="flex items-center gap-2 cursor-pointer text-xs text-zinc-300 hover:text-white select-none transition-colors bg-zinc-900/80 border border-white/10 px-3 h-11 rounded-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
+            <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground border border-border bg-card px-3 min-h-11 rounded-lg">
               <input
                 type="checkbox"
                 checked={autoTranslate}
                 onChange={(e) => setAutoTranslate(e.target.checked)}
-                className="w-3.5 h-3.5 rounded border-white/20 bg-zinc-800 text-amethyst-glow focus:ring-amethyst-glow/50 accent-amethyst-glow cursor-pointer"
+                className="w-4 h-4 rounded border-input accent-[var(--primary)] cursor-pointer"
               />
-              <span>{t.settings.autoTranslateLabel} <strong className="text-cyan-400 font-semibold">{localizedTargetLangName}</strong></span>
+              <span>
+                {t.settings.autoTranslateLabel}{" "}
+                <strong className="text-foreground font-semibold">{localizedTargetLangName}</strong>
+              </span>
             </label>
 
             <Button
               type="button"
               onClick={() => cvFileInputRef.current?.click()}
-              disabled={isParsing || isPending}
-              className="bg-gradient-to-r from-amethyst-glow to-cyan-500 hover:opacity-90 text-white text-xs px-4 h-11 rounded-xl font-semibold shadow-[0_0_20px_rgba(139,92,246,0.25)] flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] shrink-0 w-full sm:w-auto"
+               disabled={!draftReady || isParsing || isPending}
+              className="text-xs px-4 min-h-11 font-medium flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
             >
               {isParsing ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
               ) : (
-                <FileUp className="w-4 h-4" />
+                <FileUp className="w-4 h-4" aria-hidden="true" />
               )}
               <span>{isParsing ? t.settings.parsingCV : t.settings.uploadCV}</span>
             </Button>
           </div>
         </div>
 
-        {/* Parsing Progress Overlay */}
         {isParsing && (
-          <div className="w-full bg-zinc-900/90 backdrop-blur-md border border-amethyst-glow/30 rounded-xl p-8 flex flex-col items-center justify-center text-center space-y-6 relative overflow-hidden animate-in fade-in duration-300">
-            <div className="absolute inset-0 bg-gradient-to-r from-amethyst-glow/10 via-cyan-400/10 to-amethyst-glow/10 animate-pulse pointer-events-none" />
-            
-            <div className="relative w-16 h-16 flex items-center justify-center">
-              <div className="absolute inset-0 border-2 border-amethyst-glow/40 border-t-amethyst-glow rounded-full animate-spin"></div>
-              <div className="absolute inset-2 border-2 border-cyan-400/40 border-r-cyan-400 rounded-full animate-spin-reverse"></div>
-              {parsingStep === 0 && <Search className="w-6 h-6 text-amethyst-glow animate-pulse" />}
-              {parsingStep === 1 && <Brain className="w-6 h-6 text-cyan-400 animate-pulse" />}
-              {parsingStep === 2 && <FileText className="w-6 h-6 text-amethyst-glow animate-pulse" />}
-            </div>
-
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-white">
-                {parsingStep === 0 && t.settings.stepReading}
-                {parsingStep === 1 && t.settings.stepExtracting}
-                {parsingStep === 2 && t.settings.stepFormatting}
-              </p>
-              <p className="text-xs text-zinc-400">
-                Gemini Multimodal AI is organizing your experience into Master Context
-              </p>
-            </div>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full bg-secondary/60 border border-border rounded-lg p-5 flex items-center justify-center gap-3 text-sm font-medium text-foreground"
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+            <span>{t.settings.parsingCV}</span>
           </div>
         )}
 
-        <div className="flex flex-col space-y-4 relative z-10">
+        <div className="flex flex-col space-y-4">
+          <p id="resume-draft-status" role="status" className="text-sm text-muted-foreground text-pretty">
+            {!draftReady ? copy.loading : !draftAvailable ? copy.unavailable : hasUnsavedChanges ? (restored ? copy.restored : copy.local) : draftScope === "local-preview" ? copy.preview : null}
+          </p>
+          <Label htmlFor="master-resume" className="sr-only">
+            {t.settings.masterResume}
+          </Label>
           <Textarea
+            id="master-resume"
             value={resume}
-            onChange={(e) => setResume(e.target.value)}
+            onChange={(e) => changeResume(e.target.value)}
+            maxLength={MAX_PROFILE_DRAFT_LENGTH}
+            aria-describedby="resume-draft-status"
             placeholder={t.settings.masterResumePlaceholder}
-            className="h-[420px] min-h-[420px] max-h-[420px] bg-zinc-900/50 border-white/10 text-white font-mono text-sm leading-relaxed focus-visible:ring-amethyst-glow resize-none overflow-y-auto ethereal-scrollbar"
-            disabled={isPending || isParsing}
+            className="min-h-[220px] sm:min-h-[340px] resize-y bg-card font-sans text-base sm:text-sm leading-relaxed"
+            disabled={!draftReady || isPending || isParsing}
           />
 
           {status === "error" && (
-            <p className="text-sm text-red-500">{errorMessage}</p>
+            <p role="alert" className="text-sm text-destructive-text">
+              {errorMessage}
+            </p>
           )}
 
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 relative z-10">
-            <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-              <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
-              <span>{t.workspace.privacyBadge}</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <ShieldCheck className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+              <span className="text-pretty">{t.workspace.privacyBadge}</span>
             </div>
 
+            <div className="flex flex-col sm:flex-row gap-2">
+            {hasUnsavedChanges && (
+              <Button type="button" variant="outline" disabled={isPending || isParsing} className="min-h-11" onClick={() => changeResume(savedResume)}>
+                {copy.discard}
+              </Button>
+            )}
             <Button
+              type="button"
               onClick={handleSave}
-              disabled={isPending || isParsing || resume === initialResume}
-              className="bg-amethyst-glow hover:bg-amethyst-glow/90 text-white active:scale-[0.98] transition-all min-w-[120px] shadow-[0_0_15px_rgba(139,92,246,0.3)] hover:shadow-[0_0_20px_rgba(139,92,246,0.5)]"
+              disabled={!draftReady || isPending || isParsing || !hasUnsavedChanges || draftScope === "local-preview"}
+              className="min-h-11 px-5 text-sm font-medium w-full sm:w-auto cursor-pointer"
             >
               {isPending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
               ) : status === "success" ? (
-                <CheckCircle2 className="mr-2 h-4 w-4 text-emerald-400" />
+                <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
               ) : null}
-              {status === "success" ? t.settings.saved : t.settings.saveContext}
+              <span>{status === "success" ? t.settings.saved : t.settings.saveContext}</span>
             </Button>
+            </div>
           </div>
         </div>
       </div>
