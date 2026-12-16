@@ -515,9 +515,10 @@ export default function HistoryList({
                             title={t.history.pdfBtn}
                             disabled={isDownloading}
                             onClick={() => void handleDownloadPDF(doc)}
-                            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 disabled:opacity-50 transition-colors cursor-pointer inline-flex items-center justify-center"
+                            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-0 sm:px-2.5 gap-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 disabled:opacity-50 transition-colors cursor-pointer inline-flex items-center justify-center"
                           >
-                            <Download className="w-4 h-4" aria-hidden="true" />
+                            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span className="hidden sm:inline text-xs font-medium">PDF</span>
                           </button>
                           <span className="h-4 w-px bg-border mx-1" aria-hidden="true" />
                           <button

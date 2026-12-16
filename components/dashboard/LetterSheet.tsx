@@ -160,9 +160,13 @@ export function LetterSheet({
       </div>
 
       {/* Footer note & post-draft refinements */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--paper-border)] px-5 py-3 text-xs text-[var(--paper-muted)] sm:px-8">
+      <div className="flex flex-col gap-3 border-t border-[var(--paper-border)] px-5 py-3.5 text-xs text-[var(--paper-muted)] sm:px-8">
         <span>{t.workspace.reviewReminder}</span>
-        {footerActions ? <div className="flex flex-wrap items-center gap-2">{footerActions}</div> : null}
+        {footerActions ? (
+          <div className="flex flex-col gap-2 border-t border-[var(--paper-border)]/70 pt-3">
+            {footerActions}
+          </div>
+        ) : null}
       </div>
     </article>
   );

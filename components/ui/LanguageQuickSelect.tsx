@@ -19,6 +19,7 @@ const OPTIONS: Array<{ value: LanguageType; short: string; label: string }> = [
 
 export function LanguageQuickSelect() {
   const { language, setLanguage, t } = useLanguage();
+  const currentOption = OPTIONS.find((item) => item.value === language) ?? OPTIONS[0];
 
   return (
     <Select value={language} onValueChange={(val) => val && setLanguage(val as LanguageType)}>
@@ -26,7 +27,10 @@ export function LanguageQuickSelect() {
         aria-label={t.settings.uiLang}
         className="min-h-11 sm:min-h-9 h-9 px-2.5 text-xs border-border bg-card text-foreground cursor-pointer"
       >
-        <SelectValue />
+        <SelectValue>
+          <span className="max-[379px]:inline hidden font-mono">{currentOption.short}</span>
+          <span className="max-[379px]:hidden">{currentOption.label}</span>
+        </SelectValue>
       </SelectTrigger>
       <SelectContent align="end">
         {OPTIONS.map((item) => (

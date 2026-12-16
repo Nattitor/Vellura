@@ -56,6 +56,12 @@ import type { DocumentRevision } from "@/utils/document-revisions";
 import { useDocumentAutosave, type DocumentIdentity } from "@/hooks/use-document-autosave";
 import { DocumentRevisionControls } from "@/components/dashboard/DocumentRevisionControls";
 import { getDocumentCopy } from "@/utils/i18n/document-copy";
+import { DEFAULT_DAILY_LIMIT } from "@/utils/limits";
+import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
+import {
+  classifyGenerationError,
+  type ClassifiedGenerationError,
+} from "@/utils/generation-error";
 import {
   buildOriginalDraftHref,
   getWorkspaceDraftKey,
@@ -158,7 +164,8 @@ function GenerateWorkspaceInner({
   const [copied, setCopied] = useState(false);
   const [isExpandModalOpen, setIsExpandModalOpen] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<ClassifiedGenerationError | null>(null);
+  const lastHttpStatusRef = useRef<number | null>(null);
   const [actualModel, setActualModel] = useState<string | null>(null);
   const [isDownloadingPDF, setIsDownloadingPDF] = useState(false);
   const [conflictRestorePrompt, setConflictRestorePrompt] = useState<{
@@ -347,6 +354,7 @@ function GenerateWorkspaceInner({
     streamProtocol: "text",
     fetch: async (input, init) => {
       const response = await fetch(input, init);
+      lastHttpStatusRef.current = response.status;
       const documentId = response.headers.get("X-Document-ID");
       const modelHeader = response.headers.get("X-AI-Model");
       pendingDocument.current = response.ok ? {
@@ -358,18 +366,25 @@ function GenerateWorkspaceInner({
     },
     onFinish: (_prompt, comp) => {
       const cleanComp = stripMetadataComments(comp);
-      if (!cleanComp || cleanComp.length < 150) {
-        const errorMsg = isUsingOwnKey
-          ? t.workspace.byokQuotaErrorDesc
-          : t.workspace.serverOverloadDesc;
-        setApiError(errorMsg);
-        toast.error(errorMsg, { duration: 10000 });
+      const streamErr = parseErrorInCompletion(comp);
+      if (streamErr) {
+        const classified = classifyGenerationError({
+          message: streamErr,
+          status: lastHttpStatusRef.current,
+          isUsingOwnKey,
+        });
+        setApiError(classified);
+        toast.error(getErrorTitle(classified.cause), { duration: 8000 });
         return;
       }
-      const err = parseErrorInCompletion(comp);
-      if (err) {
-        setApiError(err);
-        toast.error(err, { duration: 10000 });
+      if (!cleanComp || cleanComp.length < 150) {
+        const classified = classifyGenerationError({
+          message: null,
+          status: lastHttpStatusRef.current,
+          isUsingOwnKey,
+        });
+        setApiError(classified);
+        toast.error(getErrorTitle(classified.cause), { duration: 8000 });
         return;
       }
       setApiError(null);
@@ -394,11 +409,13 @@ function GenerateWorkspaceInner({
       if (err.name === "AbortError") {
         return;
       }
-      const msg =
-        err.message ||
-        (isUsingOwnKey ? t.workspace.byokErrorWarning : t.workspace.serverOverloadDesc);
-      setApiError(msg);
-      toast.error(msg, { duration: 10000 });
+      const classified = classifyGenerationError({
+        message: err.message,
+        status: lastHttpStatusRef.current,
+        isUsingOwnKey,
+      });
+      setApiError(classified);
+      toast.error(getErrorTitle(classified.cause), { duration: 8000 });
     },
   });
 
@@ -448,7 +465,7 @@ function GenerateWorkspaceInner({
         )
       ) {
         const message = copy("unavailable");
-        setApiError(message);
+        setApiError({ cause: "invalid_key", detail: message });
         toast.error(message);
         return;
       }
@@ -465,6 +482,7 @@ function GenerateWorkspaceInner({
         title: documentTitle,
       });
       pendingDocument.current = null;
+      lastHttpStatusRef.current = null;
       setApiError(null);
       if (window.innerWidth < 1024 && outputRef.current) {
         const y = outputRef.current.getBoundingClientRect().top + window.scrollY - 20;
@@ -483,8 +501,13 @@ function GenerateWorkspaceInner({
         },
       });
     } catch (e: unknown) {
-      if (e instanceof Error && e.name !== "AbortError" && e.message) {
-        setApiError(e.message);
+      if (e instanceof Error && e.name !== "AbortError") {
+        const classified = classifyGenerationError({
+          message: e.message,
+          status: lastHttpStatusRef.current,
+          isUsingOwnKey,
+        });
+        setApiError(classified);
       }
     } finally {
       generationLock.current = false;
@@ -517,9 +540,65 @@ function GenerateWorkspaceInner({
     }
   };
 
+  const getErrorTitle = (cause: ClassifiedGenerationError["cause"]) => {
+    switch (cause) {
+      case "session":
+        return documentCopy.errorSessionTitle;
+      case "network":
+        return documentCopy.errorNetworkTitle;
+      case "quota":
+        return documentCopy.errorQuotaTitle;
+      case "invalid_key":
+        return documentCopy.errorInvalidKeyTitle;
+      case "service_busy":
+        return documentCopy.errorBusyTitle;
+      default:
+        return documentCopy.errorUnknownTitle;
+    }
+  };
+
+  let resetLocalTime = "00:00";
+  try {
+    const midnightUtc = new Date();
+    midnightUtc.setUTCHours(24, 0, 0, 0);
+    resetLocalTime = new Intl.DateTimeFormat(languageTypeToBcp47(language), {
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(midnightUtc);
+  } catch {
+    resetLocalTime = "00:00";
+  }
+
+  const getErrorDescription = (cause: ClassifiedGenerationError["cause"]) => {
+    switch (cause) {
+      case "session":
+        return documentCopy.errorSessionDesc;
+      case "network":
+        return documentCopy.errorNetworkDesc;
+      case "quota":
+        return documentCopy.errorQuotaDesc
+          .replace("{total}", String(DEFAULT_DAILY_LIMIT))
+          .replace("{local}", resetLocalTime);
+      case "invalid_key":
+        return documentCopy.errorInvalidKeyDesc;
+      case "service_busy":
+        return documentCopy.errorBusyDesc;
+      default:
+        return documentCopy.errorUnknownDesc;
+    }
+  };
+
   const displayedContent = isLoading ? cleanStreamed : editedContent ?? cleanStreamed;
   const detectedStreamError = parseErrorInCompletion(completion);
-  const activeError = apiError || detectedStreamError;
+  const activeError: ClassifiedGenerationError | null =
+    apiError ??
+    (detectedStreamError
+      ? classifyGenerationError({
+          message: detectedStreamError,
+          status: null,
+          isUsingOwnKey,
+        })
+      : null);
   const detectedTarget = !isLoading && documentTitle ? documentTitle :
     displayedContent || jobDescription
       ? extractCompanyAndRole(jobDescription, displayedContent)
@@ -645,6 +724,13 @@ function GenerateWorkspaceInner({
   const wordCount = jobDescription.trim() ? jobDescription.trim().split(/\s+/).length : 0;
   const charCount = jobDescription.length;
   const quotaExhausted = !isUsingOwnKey && dailyLimit <= 0;
+  const revisionCostMessage = isUsingOwnKey
+    ? documentCopy.revisionCostByok.replace("{total}", String(DEFAULT_DAILY_LIMIT))
+    : quotaExhausted
+      ? documentCopy.revisionCostExhausted.replace("{total}", String(DEFAULT_DAILY_LIMIT))
+      : documentCopy.revisionCostAllowance
+          .replace("{remaining}", String(dailyLimit))
+          .replace("{total}", String(DEFAULT_DAILY_LIMIT));
 
   return (
     <div className="w-full max-w-6xl mx-auto flex flex-col lg:flex-row items-start gap-8 lg:gap-12 xl:gap-14">
@@ -751,6 +837,17 @@ function GenerateWorkspaceInner({
             <span className="hidden md:inline">{t.workspace.shortcutHint}</span>
           </div>
 
+          {draftHydrated &&
+            jobDescription.trim().length > 0 &&
+            !documentIdentity &&
+            !displayedContent.trim() &&
+            storageError !== "read" &&
+            storageError !== "write" && (
+              <p className="text-xs text-muted-foreground px-0.5">
+                {documentCopy.offerSessionOnlyHint}
+              </p>
+            )}
+
           {jobDescription.trim().length > 0 && (
             <JdFeedbackBox analysis={analyzeJobDescription(jobDescription)} lang={language} />
           )}
@@ -853,12 +950,23 @@ function GenerateWorkspaceInner({
               <p className="text-xs text-muted-foreground text-pretty">
                 {t.workspace.resumeMissingDesc}
               </p>
-              <Link
-                href="/dashboard/settings"
-                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                {t.workspace.addResumeBtn}
-              </Link>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <Link
+                  href="/dashboard/settings"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  {t.workspace.addResumeBtn}
+                </Link>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => window.dispatchEvent(new CustomEvent("open-onboarding-wizard"))}
+                  className="min-h-11 sm:min-h-9 px-3 text-xs font-medium bg-card cursor-pointer"
+                >
+                  {documentCopy.openQuickSetup}
+                </Button>
+              </div>
             </div>
           )}
 
@@ -997,27 +1105,39 @@ function GenerateWorkspaceInner({
               <div className="space-y-1 min-w-0">
                 <p className="font-semibold text-foreground">{documentCopy.streamWarningTitle}</p>
                 <p className="text-muted-foreground text-pretty">{documentCopy.streamWarningDesc}</p>
-                <p className="text-foreground/85 bg-card/70 border border-border rounded-md px-2.5 py-1.5 whitespace-pre-wrap">
-                  {activeError}
+                <p className="text-foreground/85 text-pretty">
+                  {getErrorDescription(activeError.cause)}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Link
-                href="/dashboard/history"
-                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                {documentCopy.openApplications}
-              </Link>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void handleGenerate()}
-                className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                <span>{t.workspace.retryGenerationBtn}</span>
-              </Button>
+              {activeError.cause === "session" ? (
+                <Link
+                  href="/login?expired=true"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  {documentCopy.errorSignInBtn}
+                </Link>
+              ) : (
+                <Link
+                  href="/dashboard/history"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  {documentCopy.openApplications}
+                </Link>
+              )}
+              {activeError.cause !== "session" && activeError.cause !== "quota" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleGenerate()}
+                  disabled={quotaExhausted}
+                  className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                  <span>{t.workspace.retryGenerationBtn}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -1035,7 +1155,7 @@ function GenerateWorkspaceInner({
             className="editorial-surface p-6 sm:p-10 text-center max-w-xl mx-auto space-y-5"
           >
             <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-700/25 flex items-center justify-center">
-              {isUsingOwnKey ? (
+              {activeError.cause === "invalid_key" || activeError.cause === "quota" ? (
                 <KeyRound className="w-6 h-6 text-amber-700 dark:text-amber-400" aria-hidden="true" />
               ) : (
                 <AlertTriangle className="w-6 h-6 text-amber-700 dark:text-amber-400" aria-hidden="true" />
@@ -1044,21 +1164,43 @@ function GenerateWorkspaceInner({
 
             <div className="space-y-2">
               <h2 className="font-serif text-xl font-semibold text-foreground">
-                {isUsingOwnKey ? t.workspace.byokQuotaErrorTitle : t.workspace.serverOverloadTitle}
+                {getErrorTitle(activeError.cause)}
               </h2>
               <p className="text-sm text-muted-foreground text-pretty">
-                {isUsingOwnKey ? t.workspace.byokQuotaErrorDesc : t.workspace.serverOverloadDesc}
-              </p>
-              <p className="text-xs text-foreground bg-secondary/70 border border-border p-3 rounded-lg text-left whitespace-pre-wrap">
-                {activeError}
+                {getErrorDescription(activeError.cause)}
               </p>
             </div>
 
             <div className="flex flex-col sm:flex-row justify-center gap-2.5">
-              {isUsingOwnKey ? (
+              {activeError.cause === "session" ? (
+                <Link
+                  href="/login?expired=true"
+                  className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  {documentCopy.errorSignInBtn}
+                </Link>
+              ) : activeError.cause === "quota" ? (
+                <Button
+                  type="button"
+                  onClick={() => router.push("/dashboard/settings?tab=advanced")}
+                  className="min-h-11 text-xs cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                  <span>{t.workspace.checkApiKeysBtn}</span>
+                </Button>
+              ) : activeError.cause === "invalid_key" ? (
                 <>
                   <Button
                     type="button"
+                    onClick={() => router.push("/dashboard/settings?tab=advanced")}
+                    className="min-h-11 text-xs cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                    <span>{t.workspace.checkApiKeysBtn}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
                     onClick={() => {
                       setApiError(null);
                       setIsDrawerOpen(true);
@@ -1067,15 +1209,6 @@ function GenerateWorkspaceInner({
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                     <span>{t.workspace.switchModelBtn}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => router.push("/dashboard/settings?tab=advanced")}
-                    className="min-h-11 text-xs cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                    <span>{t.workspace.checkApiKeysBtn}</span>
                   </Button>
                 </>
               ) : (
@@ -1083,23 +1216,26 @@ function GenerateWorkspaceInner({
                   <Button
                     type="button"
                     onClick={() => void handleGenerate()}
+                    disabled={quotaExhausted}
                     className="min-h-11 text-xs cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
                     <span>{t.workspace.retryGenerationBtn}</span>
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setApiError(null);
-                      setIsDrawerOpen(true);
-                    }}
-                    className="min-h-11 text-xs cursor-pointer"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                    <span>{t.workspace.switchModelBtn}</span>
-                  </Button>
+                  {activeError.cause !== "network" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setApiError(null);
+                        setIsDrawerOpen(true);
+                      }}
+                      className="min-h-11 text-xs cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                      <span>{t.workspace.switchModelBtn}</span>
+                    </Button>
+                  )}
                 </>
               )}
             </div>
@@ -1120,27 +1256,41 @@ function GenerateWorkspaceInner({
             footerActions={
               !isLoading ? (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerate("Keep the letter noticeably shorter (2 concise paragraphs).")}
-                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
+                  <p
+                    id="revision-cost-note"
+                    className="text-xs leading-relaxed text-[var(--paper-muted)] tabular-nums text-pretty"
                   >
-                    {t.workspace.refineShorter}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerate("Use a more direct, concise opening focused on measurable results.")}
-                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
-                  >
-                    {t.workspace.refineDirect}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerate()}
-                    className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 cursor-pointer"
-                  >
-                    {t.workspace.regenerateBtn}
-                  </button>
+                    {revisionCostMessage}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={quotaExhausted}
+                      aria-describedby="revision-cost-note"
+                      onClick={() => void handleGenerate("Keep the letter noticeably shorter (2 concise paragraphs).")}
+                      className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {t.workspace.refineShorter}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quotaExhausted}
+                      aria-describedby="revision-cost-note"
+                      onClick={() => void handleGenerate("Use a more direct, concise opening focused on measurable results.")}
+                      className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {t.workspace.refineDirect}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={quotaExhausted}
+                      aria-describedby="revision-cost-note"
+                      onClick={() => void handleGenerate()}
+                      className="min-h-11 sm:min-h-9 px-2.5 rounded-md border border-[var(--paper-border)] text-xs font-medium text-[var(--paper-foreground)] hover:bg-black/5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {t.workspace.regenerateBtn}
+                    </button>
+                  </div>
                 </>
               ) : undefined
             }
@@ -1171,7 +1321,6 @@ function GenerateWorkspaceInner({
         {!isLoading && previousDraft && (
           <Button type="button" variant="outline" className="mt-3 min-h-11 text-xs" onClick={() => void recoverPreviousDraft()}>{documentCopy.previousDraft}</Button>
         )}
-        {!isLoading && displayedContent && <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{documentCopy.generationCost}</p>}
         <DocumentRevisionControls
           documentId={documentIdentity?.id ?? null}
           currentRevision={autosave.currentRevision}

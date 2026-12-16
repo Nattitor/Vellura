@@ -181,10 +181,31 @@ export function LandingPage({ isSignedIn }: { isSignedIn: boolean }) {
       <footer className="border-t border-border bg-card/50">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <span>Vellura · {t.landing.footerNote}</span>
-          <div className="flex items-center gap-4">
-            <Link href={isSignedIn ? "/dashboard" : "/login"} className="font-medium text-foreground underline underline-offset-4">
-              {isSignedIn ? t.landing.openWorkspace : t.landing.signIn}
-            </Link>
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            {isSignedIn ? (
+              <Link
+                href="/dashboard"
+                className="inline-flex min-h-11 sm:min-h-9 items-center font-medium text-foreground underline underline-offset-4"
+              >
+                {t.landing.openWorkspace}
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/login?mode=signup"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                >
+                  <span>{t.landing.heroPrimaryCta}</span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                </Link>
+                <Link
+                  href="/login"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center px-1 font-medium text-foreground underline underline-offset-4"
+                >
+                  {t.landing.signIn}
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </footer>

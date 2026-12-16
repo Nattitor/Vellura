@@ -49,7 +49,7 @@ export const dictionaries = {
         "Read and refine your draft directly on a paper sheet before copying or exporting a cleanly typeset PDF.",
       craftPoint3Title: "Simple by default, open to your own keys",
       craftPoint3Desc:
-        "Start immediately with 5 free letters per day. Connect personal OpenAI, Anthropic, Google, DeepSeek, OpenRouter, or Groq keys only if you want unlimited drafts.",
+        "Includes 5 letters a day. With your own key you can draft without using that allowance. Your provider’s limits and rates apply.",
       footerNote: "Available in English, Spanish, French, and Portuguese.",
     },
     workspace: {
@@ -407,6 +407,8 @@ export const dictionaries = {
       btnBack: "Back",
       btnSkip: "Skip for now",
       btnFinish: "Finish setup",
+      btnContinueWithoutCv: "Continue without resume",
+      noCvHint: "You will need to add one before drafting.",
       stepCounter: "Step {current} of {total}",
       savedSuccess: "Setup saved.",
     },
@@ -461,7 +463,7 @@ export const dictionaries = {
         "Lee y corrige el borrador directamente sobre una hoja tipográfica antes de copiar o exportar a PDF.",
       craftPoint3Title: "Simple por defecto, abierto a tus claves",
       craftPoint3Desc:
-        "Comienza con 5 cartas diarias incluidas. Conecta claves de OpenAI, Anthropic, Google, DeepSeek, OpenRouter o Groq solo si necesitas envíos ilimitados.",
+        "Incluye 5 cartas al día. Con tu propia clave puedes redactar sin usar ese cupo. Se aplican los límites y tarifas de tu proveedor.",
       footerNote: "Disponible en español, inglés, francés y portugués.",
     },
     workspace: {
@@ -558,7 +560,7 @@ export const dictionaries = {
         "Tu clave API no tiene acceso a este modelo. Verifica tu saldo o permisos.",
       byokUnlimitedBanner: "Clave personal activa",
       byokUnlimitedDrawerHint:
-        "Las cartas redactadas con tu propia clave API no consumen tus 5 envíos diarios incluidos.",
+        "Las cartas redactadas con tu propia clave API no consumen tus 5 cartas diarias incluidas.",
       byokQuotaErrorTitle: "Error de cuota o clave del proveedor",
       byokQuotaErrorDesc:
         "Tu proveedor rechazó la solicitud por saldo insuficiente, límite o modelo inactivo.",
@@ -819,6 +821,8 @@ export const dictionaries = {
       btnBack: "Atrás",
       btnSkip: "Omitir por ahora",
       btnFinish: "Finalizar configuración",
+      btnContinueWithoutCv: "Continuar sin CV",
+      noCvHint: "Necesitarás añadirlo antes de redactar.",
       stepCounter: "Paso {current} de {total}",
       savedSuccess: "Configuración guardada.",
     },
@@ -873,7 +877,7 @@ export const dictionaries = {
         "Relisez et ajustez directement le texte sur une feuille éditoriale avant de copier ou d’exporter en PDF.",
       craftPoint3Title: "Simple par défaut, ouvert à vos clés",
       craftPoint3Desc:
-        "Démarrez avec 5 lettres gratuites par jour. Connectez une clé OpenAI, Anthropic, Google, DeepSeek, OpenRouter ou Groq uniquement si vous voulez un usage illimité.",
+        "Inclut 5 lettres par jour. Avec votre propre clé, vous pouvez rédiger sans utiliser ce quota. Les limites et tarifs de votre fournisseur s’appliquent.",
       footerNote: "Disponible en français, anglais, espagnol et portugais.",
     },
     workspace: {
@@ -1231,6 +1235,8 @@ export const dictionaries = {
       btnBack: "Retour",
       btnSkip: "Passer pour l’instant",
       btnFinish: "Terminer",
+      btnContinueWithoutCv: "Continuer sans CV",
+      noCvHint: "Vous devrez en ajouter un avant de rédiger.",
       stepCounter: "Étape {current} sur {total}",
       savedSuccess: "Configuration enregistrée.",
     },
@@ -1285,7 +1291,7 @@ export const dictionaries = {
         "Leia e ajuste o texto diretamente em folha tipográfica antes de copiar ou exportar em PDF.",
       craftPoint3Title: "Simples por padrão, aberto às suas chaves",
       craftPoint3Desc:
-        "Comece com 5 cartas diárias incluídas. Conecte chaves da OpenAI, Anthropic, Google, DeepSeek, OpenRouter ou Groq apenas se quiser uso ilimitado.",
+        "Inclui 5 cartas por dia. Com sua própria chave você pode redigir sem usar essa cota. Aplicam-se os limites e tarifas do seu provedor.",
       footerNote: "Disponível em português, inglês, espanhol e francês.",
     },
     workspace: {
@@ -1643,6 +1649,8 @@ export const dictionaries = {
       btnBack: "Voltar",
       btnSkip: "Pular por agora",
       btnFinish: "Concluir",
+      btnContinueWithoutCv: "Continuar sem currículo",
+      noCvHint: "Você precisará adicioná-lo antes de redigir.",
       stepCounter: "Etapa {current} de {total}",
       savedSuccess: "Configuração salva.",
     },

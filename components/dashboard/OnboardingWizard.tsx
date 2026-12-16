@@ -397,48 +397,59 @@ export function OnboardingWizard({
           )}
         </div>
 
-        <div className="border-t border-border bg-secondary/40 px-6 py-4 flex items-center justify-between gap-3">
-          {step === 1 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => handleDialogOpenChange(false)}
-              className="min-h-11 text-xs cursor-pointer"
-            >
-              {dict.onboarding.btnSkip}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setStep(1)}
-              className="min-h-11 text-xs cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
-              <span>{dict.onboarding.btnBack}</span>
-            </Button>
+        <div className="border-t border-border bg-secondary/40 px-6 py-4 flex flex-col gap-2.5">
+          {step === 2 && !resumeText.trim() && (
+            <p className="text-xs text-muted-foreground text-pretty">
+              {dict.onboarding.noCvHint}
+            </p>
           )}
+          <div className="flex items-center justify-between gap-3">
+            {step === 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => handleDialogOpenChange(false)}
+                className="min-h-11 text-xs cursor-pointer"
+              >
+                {dict.onboarding.btnSkip}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setStep(1)}
+                className="min-h-11 text-xs cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 mr-1.5" aria-hidden="true" />
+                <span>{dict.onboarding.btnBack}</span>
+              </Button>
+            )}
 
-          {step === 1 ? (
-            <Button
-              type="button"
-              onClick={() => setStep(2)}
-              className="min-h-11 px-5 text-sm font-medium cursor-pointer"
-            >
-              <span>{dict.onboarding.btnNext}</span>
-              <ArrowRight className="h-4 w-4 ml-1.5" aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              onClick={handleComplete}
-              disabled={isPending || isParsingCV}
-              className="min-h-11 px-5 text-sm font-medium cursor-pointer"
-            >
-              {isPending && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" aria-hidden="true" />}
-              <span>{dict.onboarding.btnFinish}</span>
-            </Button>
-          )}
+            {step === 1 ? (
+              <Button
+                type="button"
+                onClick={() => setStep(2)}
+                className="min-h-11 px-5 text-sm font-medium cursor-pointer"
+              >
+                <span>{dict.onboarding.btnNext}</span>
+                <ArrowRight className="h-4 w-4 ml-1.5" aria-hidden="true" />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                onClick={handleComplete}
+                disabled={isPending || isParsingCV}
+                className="min-h-11 px-5 text-sm font-medium cursor-pointer"
+              >
+                {isPending && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" aria-hidden="true" />}
+                <span>
+                  {resumeText.trim()
+                    ? dict.onboarding.btnFinish
+                    : dict.onboarding.btnContinueWithoutCv}
+                </span>
+              </Button>
+            )}
+          </div>
         </div>
       </DialogContent>
     </Dialog>

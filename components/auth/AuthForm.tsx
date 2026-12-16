@@ -267,7 +267,7 @@ export function AuthForm() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("forgot")}
-                      className="text-xs text-muted-foreground hover:text-foreground underline-offset-4 hover:underline transition-colors cursor-pointer py-1"
+                      className="min-h-11 inline-flex items-center sm:min-h-6 sm:py-1 text-xs text-muted-foreground hover:text-foreground underline-offset-4 hover:underline transition-colors cursor-pointer"
                     >
                       {t.auth.forgotPasswordLink}
                     </button>

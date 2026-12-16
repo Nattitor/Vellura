@@ -55,3 +55,43 @@ test("Dashboard workflows avoid native window.confirm dialogs", () => {
     assert.doesNotMatch(content, /window\.confirm\s*\(/, `${file} must not call window.confirm`);
   }
 });
+
+test("classifyGenerationError distinguishes session, network, quota, invalid_key, busy, and unknown with and without BYOK", async () => {
+  const { classifyGenerationError } = await importTypeScript("utils/generation-error.ts");
+
+  assert.equal(classifyGenerationError({ status: 401, message: "Unauthorized", isUsingOwnKey: false }).cause, "session");
+  assert.equal(classifyGenerationError({ status: 401, message: "Session expired", isUsingOwnKey: true }).cause, "session");
+  assert.equal(classifyGenerationError({ status: null, message: "Failed to fetch", isUsingOwnKey: true }).cause, "network");
+  assert.equal(classifyGenerationError({ status: null, message: "Failed to fetch", isUsingOwnKey: false }).cause, "network");
+  assert.equal(classifyGenerationError({ status: 429, message: "Daily limit reached", isUsingOwnKey: false }).cause, "quota");
+  assert.equal(classifyGenerationError({ status: 403, message: "invalid_api_key", isUsingOwnKey: true }).cause, "invalid_key");
+  assert.equal(classifyGenerationError({ status: 503, message: "Service overloaded", isUsingOwnKey: false }).cause, "service_busy");
+  assert.equal(classifyGenerationError({ status: 500, message: "Unexpected error", isUsingOwnKey: true }).cause, "unknown");
+  assert.equal(classifyGenerationError({ status: null, message: null, isUsingOwnKey: false }).cause, "unknown");
+});
+
+test("Impeccable critique UX contracts stay intact across workspace, landing, login, history, and i18n", () => {
+  const workspace = fs.readFileSync("components/dashboard/GenerateWorkspace.tsx", "utf8");
+  assert.match(workspace, /id="revision-cost-note"/);
+  assert.match(workspace, /aria-describedby="revision-cost-note"/);
+  assert.match(workspace, /disabled=\{quotaExhausted\}/);
+  assert.match(workspace, /documentCopy\.offerSessionOnlyHint/);
+  assert.match(workspace, /documentCopy\.openQuickSetup/);
+
+  const dictionaries = fs.readFileSync("utils/i18n/dictionaries.ts", "utf8");
+  assert.doesNotMatch(dictionaries, /env[ií]os ilimitados/i);
+  assert.match(dictionaries, /Se aplican los límites y tarifas de tu proveedor/);
+
+  const loginPage = fs.readFileSync("app/login/page.tsx", "utf8");
+  assert.match(loginPage, /order-1 md:order-2/);
+  assert.match(loginPage, /py-6 md:py-10/);
+
+  const langSelect = fs.readFileSync("components/ui/LanguageQuickSelect.tsx", "utf8");
+  assert.match(langSelect, /currentOption\.label/);
+
+  const historyList = fs.readFileSync("app/dashboard/history/HistoryList.tsx", "utf8");
+  assert.match(historyList, /<span className="hidden sm:inline text-xs font-medium">PDF<\/span>/);
+
+  const landing = fs.readFileSync("components/landing/LandingPage.tsx", "utf8");
+  assert.match(landing, /<footer[\s\S]*\/login\?mode=signup[\s\S]*\/login/);
+});
