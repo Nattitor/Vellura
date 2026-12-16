@@ -212,10 +212,11 @@ export default function HistoryList({
   }, [documents, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredDocuments.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
   const paginatedDocuments = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return filteredDocuments.slice(start, start + pageSize);
-  }, [filteredDocuments, currentPage, pageSize]);
+  }, [filteredDocuments, safePage, pageSize]);
 
   const handleSearchChange = (val: string) => {
     setSearchQuery(val);
@@ -282,7 +283,12 @@ export default function HistoryList({
       if (res?.error) {
         toast.error(t.history.deleteError);
       } else {
-        setDocuments((prev) => prev.filter((d) => d.id !== targetId));
+        setDocuments((prev) => {
+          const next = prev.filter((d) => d.id !== targetId);
+          const nextTotalPages = Math.max(1, Math.ceil(next.length / pageSize));
+          setCurrentPage((page) => Math.min(page, nextTotalPages));
+          return next;
+        });
         if (expandedId === targetId) setExpandedId(null);
         toast.success(t.history.deleteSuccess);
       }
@@ -485,43 +491,46 @@ export default function HistoryList({
                     </time>
 
                     <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1 pl-7 sm:pl-0 shrink-0">
-                      <div className="flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          aria-label={`${isCopied ? t.history.copiedBtn : t.history.copyBtn}: ${displayTitle}`}
-                          title={isCopied ? t.history.copiedBtn : t.history.copyBtn}
-                          onClick={() => void handleCopy(doc.generated_content, doc.id)}
-                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors cursor-pointer inline-flex items-center justify-center"
-                        >
-                          {isCopied ? (
-                            <Check
-                              className="w-4 h-4 text-emerald-700 dark:text-emerald-400"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <Copy className="w-4 h-4" aria-hidden="true" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${t.history.pdfBtn}: ${displayTitle}`}
-                          title={t.history.pdfBtn}
-                          disabled={isDownloading}
-                          onClick={() => void handleDownloadPDF(doc)}
-                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 disabled:opacity-50 transition-colors cursor-pointer inline-flex items-center justify-center"
-                        >
-                          <Download className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`${t.history.deleteBtn}: ${displayTitle}`}
-                          title={t.history.deleteBtn}
-                          onClick={() => setDocToDelete(doc)}
-                          className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 transition-colors cursor-pointer inline-flex items-center justify-center"
-                        >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      </div>
+                      {!isExpanded && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            aria-label={`${isCopied ? t.history.copiedBtn : t.history.copyBtn}: ${displayTitle}`}
+                            title={isCopied ? t.history.copiedBtn : t.history.copyBtn}
+                            onClick={() => void handleCopy(doc.generated_content, doc.id)}
+                            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors cursor-pointer inline-flex items-center justify-center"
+                          >
+                            {isCopied ? (
+                              <Check
+                                className="w-4 h-4 text-emerald-700 dark:text-emerald-400"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Copy className="w-4 h-4" aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${t.history.pdfBtn}: ${displayTitle}`}
+                            title={t.history.pdfBtn}
+                            disabled={isDownloading}
+                            onClick={() => void handleDownloadPDF(doc)}
+                            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70 disabled:opacity-50 transition-colors cursor-pointer inline-flex items-center justify-center"
+                          >
+                            <Download className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          <span className="h-4 w-px bg-border mx-1" aria-hidden="true" />
+                          <button
+                            type="button"
+                            aria-label={`${t.history.deleteBtn}: ${displayTitle}`}
+                            title={t.history.deleteBtn}
+                            onClick={() => setDocToDelete(doc)}
+                            className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9 rounded-md text-muted-foreground hover:text-destructive-text hover:bg-destructive/10 transition-colors cursor-pointer inline-flex items-center justify-center"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
 
                       <Button
                         type="button"
@@ -591,7 +600,15 @@ export default function HistoryList({
                             expectedRevision: doc.revision ?? 1,
                             outputLanguage: version.outputLanguage,
                           });
-                          if ("error" in result) return false;
+                          if ("error" in result) {
+                            if (result.error === "CONFLICT") {
+                              toast.warning(documentCopy.conflict);
+                              router.refresh();
+                            } else {
+                              toast.error(documentCopy.restoreError);
+                            }
+                            return false;
+                          }
                           setDocuments((previous) =>
                             previous.map((entry) =>
                               entry.id === doc.id
@@ -634,8 +651,8 @@ export default function HistoryList({
             <div className="text-xs text-muted-foreground tabular-nums">
               <span>{t.history.showingResults} </span>
               <strong className="text-foreground">
-                {(currentPage - 1) * pageSize + 1}–
-                {Math.min(currentPage * pageSize, filteredDocuments.length)}
+                {(safePage - 1) * pageSize + 1}–
+                {Math.min(safePage * pageSize, filteredDocuments.length)}
               </strong>
               <span> {t.history.of} </span>
               <strong className="text-foreground">{filteredDocuments.length}</strong>
@@ -647,8 +664,8 @@ export default function HistoryList({
                 variant="outline"
                 size="sm"
                 aria-label={t.history.prevPage}
-                onClick={() => handlePageChange(currentPage - 1)}
-                disabled={currentPage === 1}
+                onClick={() => handlePageChange(safePage - 1)}
+                disabled={safePage === 1}
                 className="min-h-11 min-w-11 sm:min-h-9 px-3 text-xs cursor-pointer inline-flex items-center gap-1"
               >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
@@ -661,7 +678,7 @@ export default function HistoryList({
                     totalPages > 5 &&
                     pageNum !== 1 &&
                     pageNum !== totalPages &&
-                    Math.abs(pageNum - currentPage) > 1
+                    Math.abs(pageNum - safePage) > 1
                   ) {
                     if (pageNum === 2 || pageNum === totalPages - 1) {
                       return (
@@ -673,7 +690,7 @@ export default function HistoryList({
                     return null;
                   }
 
-                  const isActive = pageNum === currentPage;
+                  const isActive = pageNum === safePage;
                   return (
                     <button
                       key={pageNum}
@@ -699,8 +716,8 @@ export default function HistoryList({
                 variant="outline"
                 size="sm"
                 aria-label={t.history.nextPage}
-                onClick={() => handlePageChange(currentPage + 1)}
-                disabled={currentPage === totalPages}
+                onClick={() => handlePageChange(safePage + 1)}
+                disabled={safePage === totalPages}
                 className="min-h-11 min-w-11 sm:min-h-9 px-3 text-xs cursor-pointer inline-flex items-center gap-1"
               >
                 <span className="hidden sm:inline">{t.history.nextPage}</span>

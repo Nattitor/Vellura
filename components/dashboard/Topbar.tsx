@@ -11,6 +11,7 @@ import { logout } from "@/app/actions/auth";
 import { useLanguage } from "@/components/providers/language-provider";
 import { useAvatar } from "@/components/providers/avatar-provider";
 import { useQuota } from "@/components/providers/quota-provider";
+import { DEFAULT_DAILY_LIMIT } from "@/utils/limits";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -145,6 +146,9 @@ export function Topbar({
             className="flex items-center px-2 sm:px-2.5 py-1 rounded-md border border-border bg-background text-xs tabular-nums shrink-0"
           >
             <span className="font-semibold text-primary">{dailyLimit}</span>
+            <span className="min-[420px]:hidden font-medium text-muted-foreground">
+              /{DEFAULT_DAILY_LIMIT}
+            </span>
             <span className="hidden min-[420px]:inline ml-1 font-medium text-muted-foreground">
               {t.nav.limitLeft}
             </span>

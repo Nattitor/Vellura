@@ -32,6 +32,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -143,7 +144,7 @@ function GenerateWorkspaceInner({
   const [documentIdentity, setDocumentIdentity] = useState<DocumentIdentity | null>(null);
   const documentIdentityRef = useRef<DocumentIdentity | null>(null);
   const [draftHydrated, setDraftHydrated] = useState(false);
-  const pendingDocument = useRef<{ id: string; outputLanguage: string; model: string | null } | null>(null);
+  const pendingDocument = useRef<{ id: string | null; outputLanguage: string; model: string | null } | null>(null);
   const generationLock = useRef(false);
   const [documentLanguage, setDocumentLanguage] = useState(outputLanguage);
   const [documentTitle, setDocumentTitle] = useState("");
@@ -160,6 +161,11 @@ function GenerateWorkspaceInner({
   const [apiError, setApiError] = useState<string | null>(null);
   const [actualModel, setActualModel] = useState<string | null>(null);
   const [isDownloadingPDF, setIsDownloadingPDF] = useState(false);
+  const [conflictRestorePrompt, setConflictRestorePrompt] = useState<{
+    version: DocumentRevision;
+    expectedRevision: number;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
   const [storageError, setStorageError] = useState<"read" | "write" | "missing-offer" | null>(null);
   const [hasOriginalDraft, setHasOriginalDraft] = useState(false);
   const missingOfferOnMountRef = useRef(false);
@@ -342,10 +348,11 @@ function GenerateWorkspaceInner({
     fetch: async (input, init) => {
       const response = await fetch(input, init);
       const documentId = response.headers.get("X-Document-ID");
-      pendingDocument.current = response.ok && documentId ? {
+      const modelHeader = response.headers.get("X-AI-Model");
+      pendingDocument.current = response.ok ? {
         id: documentId,
         outputLanguage: response.headers.get("X-Document-Language") || outputLanguage,
-        model: response.headers.get("X-AI-Model"),
+        model: modelHeader,
       } : null;
       return response;
     },
@@ -368,7 +375,7 @@ function GenerateWorkspaceInner({
       setApiError(null);
       setEditedContent(cleanComp);
       const committed = pendingDocument.current;
-      const identity: DocumentIdentity | null = committed ? {
+      const identity: DocumentIdentity | null = committed?.id ? {
         id: committed.id, revision: 1, content: cleanComp, outputLanguage: normalizeOutputLanguage(committed.outputLanguage),
       } : null;
       documentIdentityRef.current = identity;
@@ -544,16 +551,24 @@ function GenerateWorkspaceInner({
     setPreviousDraft(null);
   };
 
+  const confirmConflictRestore = (version: DocumentRevision, expectedRevision: number) =>
+    new Promise<boolean>((resolve) => {
+      setConflictRestorePrompt({ version, expectedRevision, resolve });
+    });
+
   const restoreDocumentVersion = async (version: DocumentRevision) => {
     const current = documentIdentityRef.current;
     if (!current || isLoading || !version.outputLanguage) return false;
     const saved = await autosave.flush();
     let expectedRevision = documentIdentityRef.current?.revision ?? current.revision;
     if (!saved) {
-      if (autosave.status !== "conflict") return false;
+      if (autosave.getSnapshot().status !== "conflict") return false;
       const latest = await getDocumentRevisions(current.id);
-      if ("error" in latest || !latest.revisions.length || !window.confirm(documentCopy.conflictRecoveryConfirm)) return false;
-      expectedRevision = Math.max(...latest.revisions.map((entry) => entry.revision));
+      if ("error" in latest || !latest.revisions.length) return false;
+      const latestRev = Math.max(...latest.revisions.map((entry) => entry.revision));
+      const confirmed = await confirmConflictRestore(version, latestRev);
+      if (!confirmed) return false;
+      expectedRevision = latestRev;
     }
     const result = await saveDocumentRevision({
       documentId: current.id,
@@ -574,7 +589,7 @@ function GenerateWorkspaceInner({
   };
 
   const handleCopy = async () => {
-    if (!displayedContent || activeError) return;
+    if (!displayedContent || detectedStreamError) return;
     try {
       await navigator.clipboard.writeText(displayedContent.trim());
       setCopied(true);
@@ -864,35 +879,40 @@ function GenerateWorkspaceInner({
             </div>
 
             {!isExpertMode ? (
-              <div
-                role="group"
-                aria-label={t.workspace.modelLabel}
-                className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-secondary/90 border border-border"
-              >
-                <button
-                  type="button"
-                  aria-pressed={modelPref === "speed"}
-                  onClick={() => setModelPref("speed")}
-                  className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    modelPref === "speed"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+              <div className="space-y-1.5">
+                <div
+                  role="group"
+                  aria-label={t.workspace.modelLabel}
+                  className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-secondary/90 border border-border"
                 >
-                  {t.workspace.modelSpeedLabel}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={modelPref === "reasoning"}
-                  onClick={() => setModelPref("reasoning")}
-                  className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    modelPref === "reasoning"
-                      ? "bg-card text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {t.workspace.modelReasoningLabel}
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={modelPref === "speed"}
+                    onClick={() => setModelPref("speed")}
+                    className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      modelPref === "speed"
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {t.workspace.modelSpeedLabel}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={modelPref === "reasoning"}
+                    onClick={() => setModelPref("reasoning")}
+                    className={`min-h-11 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      modelPref === "reasoning"
+                        ? "bg-card text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {t.workspace.modelReasoningLabel}
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground text-pretty">
+                  {modelPref === "speed" ? documentCopy.speedModeHint : documentCopy.reasoningModeHint}
+                </p>
               </div>
             ) : (
               <button
@@ -967,7 +987,49 @@ function GenerateWorkspaceInner({
             )}
           </div>
         )}
-        {activeError ? (
+        {activeError && displayedContent && !detectedStreamError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-amber-700/30 bg-amber-500/10 p-4 space-y-3 text-xs text-foreground"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold text-foreground">{documentCopy.streamWarningTitle}</p>
+                <p className="text-muted-foreground text-pretty">{documentCopy.streamWarningDesc}</p>
+                <p className="text-foreground/85 bg-card/70 border border-border rounded-md px-2.5 py-1.5 whitespace-pre-wrap">
+                  {activeError}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/dashboard/history"
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                {documentCopy.openApplications}
+              </Link>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleGenerate()}
+                className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+                <span>{t.workspace.retryGenerationBtn}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setApiError(null)}
+                className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
+              >
+                {documentCopy.cancel}
+              </Button>
+            </div>
+          </div>
+        )}
+        {activeError && (!displayedContent || detectedStreamError) ? (
           <div
             role="alert"
             className="editorial-surface p-6 sm:p-10 text-center max-w-xl mx-auto space-y-5"
@@ -1181,6 +1243,50 @@ function GenerateWorkspaceInner({
               {t.workspace.done}
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={conflictRestorePrompt !== null}
+        onOpenChange={(open) => {
+          if (!open && conflictRestorePrompt) {
+            conflictRestorePrompt.resolve(false);
+            setConflictRestorePrompt(null);
+          }
+        }}
+      >
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:w-full sm:max-w-md p-6 rounded-xl">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="font-serif text-lg font-semibold text-foreground">
+              {documentCopy.version} {conflictRestorePrompt?.version.revision}
+            </DialogTitle>
+            <DialogDescription className="text-sm text-muted-foreground text-pretty">
+              {documentCopy.conflictRecoveryConfirm}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 bg-transparent border-0 p-0 m-0 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                conflictRestorePrompt?.resolve(false);
+                setConflictRestorePrompt(null);
+              }}
+              className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
+            >
+              {documentCopy.cancel}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                conflictRestorePrompt?.resolve(true);
+                setConflictRestorePrompt(null);
+              }}
+              className="min-h-11 sm:min-h-9 text-xs cursor-pointer"
+            >
+              {documentCopy.restore}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

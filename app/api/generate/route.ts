@@ -76,11 +76,13 @@ export async function POST(req: Request) {
       return new NextResponse("You have reached your daily limit.", { status: 402 });
     }
 
-    // Pre-flight: validate at least one functional key exists before attempting cascade
-    const hasGoogleKey = !!process.env.GOOGLE_GENERATIVE_AI_API_KEY || !!userKeys.google;
-    const hasOpenRouterKey = !!process.env.OPENROUTER_API_KEY || !!userKeys.openrouter;
-    const hasGroqKey = !!process.env.GROQ_API_KEY || !!userKeys.groq;
-    if (!isUsingOwnKey && !hasGoogleKey && !hasOpenRouterKey && !hasGroqKey) {
+    // Pre-flight: Standard mode uses platform keys only (so a user's BYOK key is never
+    // billed at the same time as a daily platform credit). Expert mode may use BYOK keys.
+    const effectiveUserKeys = isExpert ? userKeys : {};
+    const hasGoogleKey = !!process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    const hasOpenRouterKey = !!process.env.OPENROUTER_API_KEY;
+    const hasGroqKey = !!process.env.GROQ_API_KEY;
+    if (!isExpert && !hasGoogleKey && !hasOpenRouterKey && !hasGroqKey) {
       return new NextResponse(
         "No API keys configured. Add a provider key in Settings > Advanced, or contact support.",
         { status: 400 }
@@ -180,7 +182,7 @@ ${jobDescription}${currentDraft ? `\n\n-----------------\nCURRENT DRAFT (manuscr
     // Successful discovery replaces retired IDs instead of merging them back in.
     const catalog = await getModelCatalog({
       userId: user.id,
-      userKeys,
+      userKeys: effectiveUserKeys,
       onlyProviders: isExpert && expertProviderId ? [expertProviderId] : ["groq", "google", "openrouter"],
     });
     const definitions = isExpert
@@ -189,7 +191,7 @@ ${jobDescription}${currentDraft ? `\n\n-----------------\nCURRENT DRAFT (manuscr
           model.provider === "groq" ? hasGroqKey : model.provider === "google" ? hasGoogleKey : model.provider === "openrouter" && hasOpenRouterKey
         ), modelPreference === "reasoning" ? "reasoning" : "speed");
     const candidateConfigs: Array<{ model: LanguageModel; modelName: string; provider: AIProviderId; isFallback: boolean }> = definitions.map((definition, index) => ({
-      ...resolveAIModel({ providerId: definition.provider, modelId: definition.id, models: catalog.models, userKeys }),
+      ...resolveAIModel({ providerId: definition.provider, modelId: definition.id, models: catalog.models, userKeys: effectiveUserKeys }),
       isFallback: index > 0,
     }));
 
@@ -217,11 +219,13 @@ ${jobDescription}${currentDraft ? `\n\n-----------------\nCURRENT DRAFT (manuscr
       },
     });
 
+    const responseModelHeader = candidate.isFallback ? `${candidate.modelName} (Fallback)` : candidate.modelName;
+
     return new Response(stream, {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
         "Cache-Control": "no-cache",
-        "X-AI-Model": candidate.modelName,
+        "X-AI-Model": responseModelHeader,
         "X-Document-Persistence": revisionsSupported ? "revisioned" : "local",
         ...(revisionsSupported ? { "X-Document-ID": documentId, "X-Document-Language": targetLanguage } : {}),
       },

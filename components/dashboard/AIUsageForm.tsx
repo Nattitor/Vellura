@@ -3,6 +3,7 @@
 import { ArrowRight, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLanguage } from "@/components/providers/language-provider";
+import { useOptionalQuota } from "@/components/providers/quota-provider";
 import type { LanguageType } from "@/utils/i18n/dictionaries";
 import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
 import { DEFAULT_DAILY_LIMIT } from "@/utils/limits";
@@ -24,6 +25,8 @@ export function AIUsageForm({
   onManageKeys?: () => void;
 }) {
   const { t, language } = useLanguage();
+  const quota = useOptionalQuota();
+  const displayedDailyLimit = quota ? quota.dailyLimit : dailyLimit;
 
   let resetLocal = "";
   try {
@@ -51,7 +54,7 @@ export function AIUsageForm({
       <div className="border-t border-b border-border py-4 space-y-1">
         <div className="flex items-baseline gap-1.5">
           <span className="font-serif text-3xl font-normal text-foreground tabular-nums">
-            {dailyLimit}
+            {displayedDailyLimit}
           </span>
           <span className="text-xs text-muted-foreground font-medium tabular-nums">
             / {DEFAULT_DAILY_LIMIT} {t.settings.remainingGen.toLowerCase()}

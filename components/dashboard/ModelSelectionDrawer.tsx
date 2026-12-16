@@ -40,6 +40,7 @@ import {
 import { useLanguage } from "@/components/providers/language-provider";
 import { useModelCatalog } from "@/components/providers/model-catalog-provider";
 import { getModelCatalogCopy } from "@/utils/i18n/model-catalog-copy";
+import { languageTypeToBcp47 } from "@/utils/i18n/bcp47";
 
 interface ModelSelectionDrawerProps {
   open: boolean;
@@ -323,7 +324,7 @@ export function ModelSelectionDrawer({
                   {firstUpdatedAt && (
                     <span className="tabular-nums">
                       {copy("updated")}:{" "}
-                      {new Intl.DateTimeFormat(language).format(new Date(firstUpdatedAt))}
+                      {new Intl.DateTimeFormat(languageTypeToBcp47(language)).format(new Date(firstUpdatedAt))}
                     </span>
                   )}
                 </div>

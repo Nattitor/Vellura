@@ -17,7 +17,7 @@ Vellura is a full-stack Micro-SaaS that generates hyper-personalized cover lette
 *   **Global User Context:** Users store their base resume in a secure Supabase profile. It is silently injected into AI prompts — no repetitive data entry.
 *   **5 free generations/day** with automatic UTC-midnight reset.
 *   **CV Parsing:** Drag-and-drop PDF, DOCX, TXT or MD. Multi-model AI cascade with local fallback if all providers fail.
-*   **Persistent History:** Every document saved with RLS-isolated access. Search, filter by provider, paginate, export.
+*   **Persistent History:** Every document saved with RLS-isolated access. Search, filter by language and tone, paginate, inspect/recover versions, reuse offers, export PDF.
 *   **Professional Export:** Markdown rendering + one-click PDF export (`lib/pdf.ts`).
 *   **4-Language UI:** English, Spanish, French, Portuguese — UI language auto-detected from the browser, output language configurable per user.
 *   **Mobile-ready:** Responsive phone layouts with bottom navigation, safe-area support and 44px touch targets.
@@ -87,7 +87,13 @@ DEEPSEEK_API_KEY=sk-...
 
 ### 4. Set up the database
 
-In **Supabase Dashboard → SQL Editor**, run `supabase/schema.sql` (tables, RLS policies, atomic quota RPC, profile-creation trigger), then `supabase/migration_updated_at.sql`.
+In **Supabase Dashboard → SQL Editor**:
+
+*   **Fresh installation (empty database):** Run **only** `supabase/schema.sql`. Do **not** run legacy `migration_*.sql` scripts afterwards (doing so would reintroduce an obsolete 5-argument overload of `consume_limit_and_save_document`).
+*   **Upgrading an existing database:** Apply migrations in strict order:
+    1. `supabase/migration_updated_at.sql` *(only if `profiles.updated_at` does not exist yet)*
+    2. `supabase/migration_security_and_onboarding.sql`
+    3. `supabase/migration_document_revisions.sql` *(must always run last — drops the legacy 5-argument RPC overload and installs revision snapshots)*
 
 The generation endpoint requires `consume_limit_and_save_document`. A missing or rejected RPC is never retried as separate quota/document writes. A successful stream completion is sent only after the RPC confirms the save. Disconnection before generation completes cancels the provider without saving partial output; an atomic save already in flight is allowed to finish.
 

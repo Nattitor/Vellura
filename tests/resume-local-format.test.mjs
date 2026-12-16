@@ -44,6 +44,6 @@ test("route always warns on local fallback, accepts short text and does not expo
   const source = await readFile(new URL("../app/api/parse-resume/route.ts", import.meta.url), "utf8");
   assert.match(source, /formatRawResumeTextLocally\(rawExtractedText\)/);
   assert.match(source, /rawExtractedText\.trim\(\)\.length > 0/);
-  assert.match(source, /aiStructured: false,\s+warning: getLocalResumeWarning\(targetLanguage\)/);
+  assert.match(source, /aiStructured: false,\s+warning: getLocalResumeWarning\(uiLanguage\)/);
   assert.doesNotMatch(source, /warning: lastAiError|Error al procesar el archivo: \$\{message\}/);
 });

@@ -26,7 +26,13 @@ interface AuthDetails {
   hasPassword: boolean;
 }
 
-export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails | null }) {
+export function AccountSecurityForm({
+  authDetails,
+  isPasswordRecovery = false,
+}: {
+  authDetails?: AuthDetails | null;
+  isPasswordRecovery?: boolean;
+}) {
   const { t, language } = useLanguage();
   const accountCopy = getAccountCopy(language);
   const router = useRouter();
@@ -35,6 +41,7 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [hasPasswordLocal, setHasPasswordLocal] = useState(authDetails?.hasPassword ?? false);
+  const [recoveryResolved, setRecoveryResolved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -69,6 +76,10 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
         setHasPasswordLocal(true);
         setNewPassword("");
         setConfirmPassword("");
+        if (isPasswordRecovery) {
+          setRecoveryResolved(true);
+          router.replace("/dashboard/settings?tab=security", { scroll: false });
+        }
         toast.success(t.settings.securityPasswordSuccess);
       }
     });
@@ -120,14 +131,14 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
             <dt className="text-xs font-medium text-muted-foreground">
               {t.settings.securityMethodsLabel}
             </dt>
-            <dd className="flex flex-wrap items-center gap-2">
+            <dd className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-medium">
               {authDetails?.hasGoogle && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 border border-emerald-700/25 text-emerald-800 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Google</span>
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-secondary border border-border text-secondary-foreground">
+              <span className="inline-flex items-center gap-1.5 text-foreground">
                 {hasPasswordLocal ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
                 ) : (
@@ -142,6 +153,20 @@ export function AccountSecurityForm({ authDetails }: { authDetails?: AuthDetails
             </dd>
           </div>
         </dl>
+
+        {isPasswordRecovery && !recoveryResolved && (
+          <div
+            role="status"
+            className="rounded-lg border border-primary/35 bg-accent/40 px-4 py-3.5 space-y-1"
+          >
+            <p className="text-sm font-semibold text-foreground">
+              {accountCopy.recoveryTitle}
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed text-pretty">
+              {accountCopy.recoveryDesc}
+            </p>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="flex flex-col space-y-5">
           <div className="space-y-1">

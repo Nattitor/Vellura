@@ -48,6 +48,7 @@ export function SettingsView({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab");
+  const isPasswordRecovery = searchParams.get("recovery") === "1";
 
   const resolvedParamTab: SettingsTab =
     tabParam === "advanced" ? "advanced" : tabParam === "security" ? "security" : "general";
@@ -87,19 +88,16 @@ export function SettingsView({
           tabIndex={activeTab === "general" ? 0 : -1}
           aria-controls="panel-general"
           onClick={() => selectTab("general")}
-          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm transition-colors cursor-pointer ${
+          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm border-l-2 transition-colors cursor-pointer ${
             activeTab === "general"
-              ? "bg-accent/55 text-primary font-semibold"
-              : "text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
+              ? "border-l-primary bg-accent/45 text-primary font-semibold"
+              : "border-l-transparent text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
           }`}
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="leading-snug text-pretty">{t.settings.generalTab}</span>
           </span>
-          {activeTab === "general" && (
-            <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
-          )}
         </button>
 
         <button
@@ -110,19 +108,16 @@ export function SettingsView({
           tabIndex={activeTab === "security" ? 0 : -1}
           aria-controls="panel-security"
           onClick={() => selectTab("security")}
-          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm transition-colors cursor-pointer ${
+          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm border-l-2 transition-colors cursor-pointer ${
             activeTab === "security"
-              ? "bg-accent/55 text-primary font-semibold"
-              : "text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
+              ? "border-l-primary bg-accent/45 text-primary font-semibold"
+              : "border-l-transparent text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
           }`}
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="leading-snug text-pretty">{t.settings.securityTab}</span>
           </span>
-          {activeTab === "security" && (
-            <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
-          )}
         </button>
 
         <button
@@ -133,26 +128,21 @@ export function SettingsView({
           tabIndex={activeTab === "advanced" ? 0 : -1}
           aria-controls="panel-advanced"
           onClick={() => selectTab("advanced")}
-          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm transition-colors cursor-pointer ${
+          className={`flex w-full items-center justify-between gap-3 px-3 py-3 min-h-11 text-left text-sm border-l-2 transition-colors cursor-pointer ${
             activeTab === "advanced"
-              ? "bg-accent/55 text-primary font-semibold"
-              : "text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
+              ? "border-l-primary bg-accent/45 text-primary font-semibold"
+              : "border-l-transparent text-muted-foreground font-medium hover:text-foreground hover:bg-secondary/45"
           }`}
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span className="leading-snug text-pretty">{t.settings.advancedTab}</span>
           </span>
-          <span className="flex items-center gap-2 shrink-0">
-            {configuredProviders.length > 0 && (
-              <span className="text-xs font-medium opacity-85 tabular-nums">
-                ({configuredProviders.length})
-              </span>
-            )}
-            {activeTab === "advanced" && (
-              <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true" />
-            )}
-          </span>
+          {configuredProviders.length > 0 && (
+            <span className="text-xs font-medium opacity-85 tabular-nums shrink-0">
+              ({configuredProviders.length})
+            </span>
+          )}
         </button>
       </div>
 
@@ -183,7 +173,10 @@ export function SettingsView({
         </div>
         {activeTab === "security" ? (
           <div id="panel-security" role="tabpanel" tabIndex={0} aria-labelledby="tab-security" className="max-w-3xl">
-            <AccountSecurityForm authDetails={authDetails} />
+            <AccountSecurityForm
+              authDetails={authDetails}
+              isPasswordRecovery={isPasswordRecovery}
+            />
           </div>
         ) : activeTab === "advanced" ? (
           <div id="panel-advanced" role="tabpanel" tabIndex={0} aria-labelledby="tab-advanced" className="max-w-4xl">

@@ -52,7 +52,7 @@ DECLARE
   v_effective_own_key BOOLEAN;
   v_new_limit INT;
   v_doc_id UUID;
-  v_today DATE := CURRENT_DATE;
+  v_today DATE := (NOW() AT TIME ZONE 'UTC')::date;
 BEGIN
   v_user_id := auth.uid();
   IF v_user_id IS NULL THEN

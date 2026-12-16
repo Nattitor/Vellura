@@ -54,3 +54,27 @@ test("buildPdfFilename creates clean slugs for accented company names and respec
     "custom-letter.pdf"
   );
 });
+
+test("normalizePdfText preserves euro symbols and French oe ligatures cleanly", () => {
+  const normalized = normalizePdfText("Objectif : 500 000 € de chiffre d'affaires et mise en œuvre complète (Œuvre).");
+  assert.ok(normalized.includes("EUR"));
+  assert.ok(normalized.includes("oeuvre"));
+  assert.ok(normalized.includes("OEuvre"));
+});
+
+test("parseMarkdownBlocks keeps numbered list items and short closing signatures on separate lines", () => {
+  const md = [
+    "1. Lideré la migración a **Next.js 16**.",
+    "2. Reduje latencia en **40%**.",
+    "",
+    "Atentamente,",
+    "Ana Pérez",
+  ].join("\n");
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 4);
+  assert.equal(blocks[0].type, "paragraph");
+  assert.equal(blocks[1].type, "paragraph");
+  assert.equal(blocks[2].spans.map((s) => s.text).join(""), "Atentamente,");
+  assert.equal(blocks[3].spans.map((s) => s.text).join(""), "Ana Pérez");
+});

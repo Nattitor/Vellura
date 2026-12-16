@@ -149,9 +149,24 @@ export class ModelCatalogCache {
 
 export function selectStandardModels(models: readonly AIModelDefinition[], mode: "speed" | "reasoning"): AIModelDefinition[] {
   const candidates: AIModelDefinition[] = [];
+  const defaultPriority = (model: AIModelDefinition) => {
+    const badge = (model.badge || "").toLowerCase();
+    if (mode === "speed" && badge.includes("default speed")) return 2;
+    if (mode === "reasoning" && (badge.includes("default thorough") || badge.includes("default reasoning"))) return 2;
+    if (badge.includes("default")) return 1;
+    return 0;
+  };
   for (const provider of ["groq", "google", "openrouter"] as const) {
-    candidates.push(...models.filter((model) => model.provider === provider && (model.platformAvailable ?? model.isFree))
-      .sort((a, b) => Number(b.recommendedFor === mode) - Number(a.recommendedFor === mode) || a.id.localeCompare(b.id)).slice(0, 2));
+    candidates.push(
+      ...models
+        .filter((model) => model.provider === provider && (model.platformAvailable ?? model.isFree))
+        .sort((a, b) =>
+          Number(b.recommendedFor === mode) - Number(a.recommendedFor === mode) ||
+          defaultPriority(b) - defaultPriority(a) ||
+          b.id.localeCompare(a.id, undefined, { numeric: true })
+        )
+        .slice(0, 2)
+    );
   }
   return candidates;
 }

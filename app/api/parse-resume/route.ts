@@ -12,6 +12,9 @@ import { buildResumeParsingPrompt } from "@/utils/resume-prompt";
 
 export const maxDuration = 60; // Allow sufficient time for AI processing
 
+const MAX_RESUME_CHARS = 60_000;
+const SPARSE_PDF_TEXT_THRESHOLD = 150;
+const TOTAL_PIPELINE_BUDGET_MS = 50_000;
 const PARSE_RATE_WINDOW_MS = 10 * 60 * 1000;
 const PARSE_RATE_MAX_REQUESTS = 10;
 const parseRateBuckets = new Map<string, number[]>();
@@ -120,10 +123,10 @@ export async function POST(req: Request) {
       );
     }
 
-    // 4. Fetch User's BYOK Keys
+    // 4. Fetch User's BYOK Keys & UI language
     const { data: profile } = await supabase
       .from("profiles")
-      .select("byok_key")
+      .select("byok_key, ui_language")
       .eq("id", user.id)
       .single();
 
@@ -132,6 +135,10 @@ export async function POST(req: Request) {
 
     const autoTranslate = formData.get("autoTranslate") === "true";
     const targetLanguage = normalizeOutputLanguage(formData.get("targetLanguage"), "Spanish");
+    const uiLanguage = normalizeOutputLanguage(
+      formData.get("uiLanguage") || profile?.ui_language || targetLanguage,
+      "Spanish"
+    );
 
     const parsingInstruction = buildResumeParsingPrompt({ autoTranslate, targetLanguage });
 
@@ -249,16 +256,33 @@ export async function POST(req: Request) {
       });
     }
 
-    // Execute AI Pipeline across candidates in strict order
-    for (const candidate of aiCandidates) {
+    const isPdf = fileName.endsWith(".pdf") || fileType === "application/pdf";
+    const isSparsePdf = isPdf && rawExtractedText.trim().length < SPARSE_PDF_TEXT_THRESHOLD;
+    // For scanned or sparse-text PDFs (e.g. a lone "Page 1" watermark), try multimodal
+    // PDF candidates first so text-only Groq does not hallucinate from 8 characters.
+    const orderedCandidates = isSparsePdf
+      ? [
+          ...aiCandidates.filter((candidate) => candidate.canMultimodalPdf),
+          ...aiCandidates.filter((candidate) => !candidate.canMultimodalPdf),
+        ]
+      : aiCandidates;
+
+    const pipelineDeadline = Date.now() + TOTAL_PIPELINE_BUDGET_MS;
+
+    // Execute AI Pipeline across candidates in strict order within total budget
+    for (const candidate of orderedCandidates) {
+      const remainingMs = pipelineDeadline - Date.now();
+      if (remainingMs < 1500) break;
+      const attemptTimeoutMs = Math.min(9000, remainingMs);
+
       try {
         console.log(`Attempting CV parsing with candidate: ${candidate.name}...`);
 
-        if (candidate.canMultimodalPdf && (fileName.endsWith(".pdf") || fileType === "application/pdf") && (!rawExtractedText || rawExtractedText.length < 50)) {
+        if (candidate.canMultimodalPdf && isSparsePdf) {
           const result = await generateText({
             model: candidate.getModel(),
             maxRetries: 0,
-            abortSignal: AbortSignal.timeout(9000),
+            abortSignal: AbortSignal.timeout(attemptTimeoutMs),
             messages: [
               {
                 role: "user",
@@ -280,12 +304,12 @@ export async function POST(req: Request) {
             structuredResumeText = cleanMarkdownSpacing(result.text);
             break;
           }
-        } else if (rawExtractedText && rawExtractedText.trim().length > 0) {
+        } else if (!isSparsePdf && rawExtractedText && rawExtractedText.trim().length > 0) {
           const result = await generateText({
             model: candidate.getModel(),
             maxRetries: 0,
-            abortSignal: AbortSignal.timeout(9000),
-            prompt: `${parsingInstruction}\n\nRAW RESUME TEXT:\n${rawExtractedText}`,
+            abortSignal: AbortSignal.timeout(attemptTimeoutMs),
+            prompt: `${parsingInstruction}\n\nRAW RESUME TEXT:\n${rawExtractedText.slice(0, MAX_RESUME_CHARS)}`,
           });
           if (result.text && result.text.trim().length > 50) {
             structuredResumeText = cleanMarkdownSpacing(result.text);
@@ -298,24 +322,33 @@ export async function POST(req: Request) {
       }
     }
 
+    const clampResume = (value: string) =>
+      value.length > MAX_RESUME_CHARS
+        ? { text: value.slice(0, MAX_RESUME_CHARS).trimEnd(), truncated: true }
+        : { text: value, truncated: false };
+
     // 6. Tier 3: Zero-Crash Resilient Fallback with Smart Local Formatting
     if (structuredResumeText && structuredResumeText.length > 50) {
+      const { text, truncated } = clampResume(structuredResumeText);
       return NextResponse.json({
         success: true,
-        resumeText: structuredResumeText,
+        resumeText: text,
         aiStructured: true,
+        ...(truncated ? { truncated: true } : {}),
       });
     }
 
     // If AI failed or no keys configured, format locally into clean markdown structure
     if (rawExtractedText && rawExtractedText.trim().length > 0) {
       const formattedLocalResume = formatRawResumeTextLocally(rawExtractedText);
+      const { text, truncated } = clampResume(formattedLocalResume);
 
       return NextResponse.json({
         success: true,
-        resumeText: formattedLocalResume,
+        resumeText: text,
         aiStructured: false,
-        warning: getLocalResumeWarning(targetLanguage),
+        warning: getLocalResumeWarning(uiLanguage),
+        ...(truncated ? { truncated: true } : {}),
       });
     }
 

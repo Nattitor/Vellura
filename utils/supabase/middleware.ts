@@ -6,9 +6,23 @@ export async function updateSession(request: NextRequest) {
     request,
   });
 
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const isProtectedRoute = request.nextUrl.pathname.startsWith("/dashboard");
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    if (isProtectedRoute) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/login";
+      url.searchParams.set("error", "config");
+      return NextResponse.redirect(url);
+    }
+    return supabaseResponse;
+  }
+
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    supabaseUrl,
+    supabaseAnonKey,
     {
       cookies: {
         getAll() {
@@ -35,8 +49,6 @@ export async function updateSession(request: NextRequest) {
     data: { user },
     error
   } = await supabase.auth.getUser();
-
-  const isProtectedRoute = request.nextUrl.pathname.startsWith("/dashboard");
 
   // Rescue: Supabase sometimes drops email-confirmation users at the site
   // root (`/?code=...`) instead of /auth/callback (redirect_to fallback to

@@ -34,6 +34,16 @@ export class DocumentAutosaveQueue {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   cancelTimer = () => { if (this.timer !== undefined) clearTimeout(this.timer); this.timer = undefined; };
   suspend = () => { this.enabled = false; this.cancelTimer(); };
+  flushOnUnmount = (): Promise<boolean> => {
+    this.cancelTimer();
+    if (!this.enabled || !this.document || this.error || (!this.snapshot.dirty && !this.running)) {
+      this.suspend();
+      return Promise.resolve(!this.snapshot.dirty);
+    }
+    return this.flush().finally(() => {
+      this.suspend();
+    });
+  };
   update(document: DocumentIdentity | null, content: string, enabled: boolean) {
     if (document?.id !== this.document?.id || (document && this.document && document.revision > this.document.revision)) {
       this.generation++;

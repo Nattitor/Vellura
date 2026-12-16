@@ -112,3 +112,21 @@ test("custom configuration canonicalizes and bounds URLs, models and secrets", (
   assert.deepEqual(publicCustomAPIConfig(config), { baseURL: "https://api.example.com/v1", modelIds: ["private-id"] });
   assert.ok(!JSON.stringify(publicCustomAPIConfig(config)).includes(config.apiKey));
 });
+
+test("standard selection prefers Default Speed/Thorough badge and newer versions per provider", () => {
+  const result = selectStandardModels([
+    model("gemini-2.5-flash", "google", { recommendedFor: "speed", badge: "Free Tier" }),
+    model("gemini-3.7-flash", "google", { recommendedFor: "speed", badge: "Default Speed" }),
+    model("llama-3.1-8b-instant", "groq", { recommendedFor: "speed", badge: "Default Speed" }),
+  ], "speed");
+  const googleIds = result.filter((m) => m.provider === "google").map((m) => m.id);
+  assert.equal(googleIds[0], "gemini-3.7-flash");
+});
+
+test("getModelDisplayInfo avoids substring collisions and preserves Fallback tag", async () => {
+  const { getModelDisplayInfo } = await import("../utils/model-display.ts");
+  assert.notEqual(getModelDisplayInfo("company/prod-llm").label, "Gemini Pro");
+  assert.notEqual(getModelDisplayInfo("upstage/solar-10.7b").label, "Gemini 3.7 Flash");
+  assert.notEqual(getModelDisplayInfo("qwen/qwen3-next-80b").label, "Qwen 3 32B");
+  assert.equal(getModelDisplayInfo("gemini-3.7-flash (Fallback)").label, "Gemini 3.7 Flash (Fallback)");
+});

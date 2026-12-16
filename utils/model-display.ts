@@ -14,35 +14,45 @@ const NEUTRAL_BADGE = "border-border bg-secondary text-secondary-foreground";
  * human-friendly label, provider tag, and consistent editorial pill token.
  */
 export function getModelDisplayInfo(modelName: string = ""): ModelDisplayInfo {
-  const lower = modelName.toLowerCase();
-  if (lower.includes("terra")) return { label: "GPT-5.6 Terra", provider: "openai", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("luna")) return { label: "GPT-5.6 Luna", provider: "openai", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("sol")) return { label: "GPT-5.6 Sol", provider: "openai", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("opus")) return { label: "Claude 5 Opus", provider: "anthropic", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("sonnet")) return { label: "Claude 5 Sonnet", provider: "anthropic", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("fable")) return { label: "Claude 5 Fable", provider: "anthropic", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("deepseek-v4-pro") || lower.includes("deepseek-v3.2")) return { label: "DeepSeek V4", provider: "deepseek", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("qwen3.8") || lower.includes("qwen3-32b") || lower.includes("qwen/qwen3")) return { label: "Qwen3.8 27B (Groq)", provider: "groq", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gpt-oss-120b")) return { label: "GPT-OSS 120B (Groq)", provider: "groq", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gpt-oss")) return { label: "GPT-OSS (Groq)", provider: "groq", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("nemotron-3-ultra")) return { label: "Nemotron 3 Ultra 550B", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("nemotron-3-super")) return { label: "Nemotron 3 Super 120B", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("nemotron-3.5")) return { label: "Nemotron 3.5 Lightning", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemma-4-26b")) return { label: "Gemma 4 26B", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemma-4-31b")) return { label: "Gemma 4 31B", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemma")) return { label: "Gemma 4 31B", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("laguna-xs")) return { label: "Laguna XS 2.1", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("laguna-s")) return { label: "Laguna S 2.1", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("inkling-small")) return { label: "Inkling Small", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("inkling")) return { label: "Inkling", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("ling-3.0")) return { label: "Ling 3.0 Flash Fin", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("glm-5.2")) return { label: "GLM 5.2", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("glm-5.3")) return { label: "GLM 5.3 Flash", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemini-3.7-flash")) return { label: "Gemini 3.7 Flash", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemini-3.6-flash")) return { label: "Gemini 3.6 Flash", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemini-3.5")) return { label: "Gemini 3.5 Flash Lite", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("gemini-3.1-pro")) return { label: "Gemini 3.1 Pro", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("pro")) return { label: "Gemini 3.1 Pro", provider: "google", badgeColor: NEUTRAL_BADGE };
-  if (lower.includes("openrouter")) return { label: "OpenRouter", provider: "openrouter", badgeColor: NEUTRAL_BADGE };
-  return { label: modelName.split("/").pop() || "Standard", provider: "other", badgeColor: NEUTRAL_BADGE };
+  const isFallback = /\(fallback\)\s*$/i.test(modelName);
+  const cleanName = modelName.replace(/\s*\(fallback\)\s*$/i, "").trim();
+  const lower = cleanName.toLowerCase();
+  const suffix = isFallback ? " (Fallback)" : "";
+  const make = (label: string, provider: ModelProviderTag): ModelDisplayInfo => ({
+    label: `${label}${suffix}`,
+    provider,
+    badgeColor: NEUTRAL_BADGE,
+  });
+
+  if (/\bgpt-5\.6-terra\b/.test(lower) || lower === "terra") return make("GPT-5.6 Terra", "openai");
+  if (/\bgpt-5\.6-luna\b/.test(lower) || lower === "luna") return make("GPT-5.6 Luna", "openai");
+  if (/\bgpt-5\.6-sol\b/.test(lower) || lower === "sol") return make("GPT-5.6 Sol", "openai");
+  if (lower.includes("claude") && lower.includes("opus")) return make("Claude 5 Opus", "anthropic");
+  if (lower.includes("claude") && lower.includes("sonnet")) return make("Claude 5 Sonnet", "anthropic");
+  if (lower.includes("claude") && lower.includes("fable")) return make("Claude 5 Fable", "anthropic");
+  if (lower.includes("deepseek-v4-pro") || lower.includes("deepseek-v3.2")) return make("DeepSeek V4", "deepseek");
+  if (lower.includes("qwen3.8") || lower.includes("qwen3-32b") || lower === "qwen/qwen3-32b") return make("Qwen3.8 27B (Groq)", "groq");
+  if (lower.includes("gpt-oss-120b")) return make("GPT-OSS 120B (Groq)", "groq");
+  if (lower.includes("gpt-oss")) return make("GPT-OSS (Groq)", "groq");
+  if (lower.includes("nemotron-3-ultra")) return make("Nemotron 3 Ultra 550B", "openrouter");
+  if (lower.includes("nemotron-3-super")) return make("Nemotron 3 Super 120B", "openrouter");
+  if (lower.includes("nemotron-3.5")) return make("Nemotron 3.5 Lightning", "openrouter");
+  if (lower.includes("gemma-4-26b")) return make("Gemma 4 26B", "openrouter");
+  if (lower.includes("gemma-4-31b")) return make("Gemma 4 31B", "google");
+  if (lower.includes("gemma")) return make("Gemma 4 31B", "google");
+  if (lower.includes("laguna-xs")) return make("Laguna XS 2.1", "openrouter");
+  if (lower.includes("laguna-s")) return make("Laguna S 2.1", "openrouter");
+  if (lower.includes("inkling-small")) return make("Inkling Small", "openrouter");
+  if (lower.includes("inkling")) return make("Inkling", "openrouter");
+  if (lower.includes("ling-3.0")) return make("Ling 3.0 Flash Fin", "openrouter");
+  if (lower.includes("glm-5.2")) return make("GLM 5.2", "openrouter");
+  if (lower.includes("glm-5.3")) return make("GLM 5.3 Flash", "openrouter");
+  if (lower.includes("gemini-3.7-flash")) return make("Gemini 3.7 Flash", "google");
+  if (lower.includes("gemini-3.6-flash")) return make("Gemini 3.6 Flash", "google");
+  if (lower.includes("gemini-3.5")) return make("Gemini 3.5 Flash Lite", "google");
+  if (lower.includes("gemini-3.1-pro") || lower.includes("gemini-2.5-pro") || (lower.includes("gemini") && lower.includes("pro"))) {
+    return make("Gemini 3.1 Pro", "google");
+  }
+  if (lower.includes("openrouter")) return make("OpenRouter", "openrouter");
+  return make(cleanName.split("/").pop() || "Standard", "other");
 }

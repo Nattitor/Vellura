@@ -36,15 +36,17 @@ export function AuthForm() {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [showPassword, setShowPassword] = useState(false);
   const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(
-    urlError ? translateAuthError(t.auth, "AUTH_GENERIC") : null
+  const [errorCode, setErrorCode] = useState<string | null>(
+    urlError ? "AUTH_GENERIC" : null
   );
+  const error = errorCode ? translateAuthError(t.auth, errorCode) : null;
 
   const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
   const [resetEmailSent, setResetEmailSent] = useState(false);
 
   const handleModeChange = (newMode: AuthMode) => {
-    setError(null);
+    setErrorCode(null);
+    setShowPassword(false);
     setVerificationEmail(null);
     setResetEmailSent(false);
     setMode(newMode);
@@ -52,7 +54,7 @@ export function AuthForm() {
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setError(null);
+    setErrorCode(null);
     const formData = new FormData(e.currentTarget);
     formData.append("preferredLanguage", language);
 
@@ -60,12 +62,12 @@ export function AuthForm() {
       if (mode === "login") {
         const result = await login(formData);
         if (result?.error) {
-          setError(translateAuthError(t.auth, result.error));
+          setErrorCode(result.error);
         }
       } else if (mode === "signup") {
         const result = await signup(formData);
         if (result?.error) {
-          setError(translateAuthError(t.auth, result.error));
+          setErrorCode(result.error);
         } else if (result?.requiresVerification) {
           setVerificationEmail(result.email || "");
           toast.success(t.auth.checkEmailTitle);
@@ -73,7 +75,7 @@ export function AuthForm() {
       } else if (mode === "forgot") {
         const result = await requestPasswordReset(formData);
         if (result?.error) {
-          setError(translateAuthError(t.auth, result.error));
+          setErrorCode(result.error);
         } else {
           setResetEmailSent(true);
           toast.success(t.auth.resetEmailSentTitle);
@@ -83,12 +85,12 @@ export function AuthForm() {
   };
 
   const handleGoogleSignIn = () => {
-    setError(null);
+    setErrorCode(null);
     startTransition(async () => {
       const result = await signInWithGoogle();
       if (result?.error) {
+        setErrorCode(result.error);
         const msg = translateAuthError(t.auth, result.error);
-        setError(msg);
         toast.error(`${t.auth.googleErrorPrefix}: ${msg}`);
       }
     });

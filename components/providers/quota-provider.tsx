@@ -69,3 +69,7 @@ export function useQuota() {
   }
   return context;
 }
+
+export function useOptionalQuota() {
+  return useContext(QuotaContext);
+}

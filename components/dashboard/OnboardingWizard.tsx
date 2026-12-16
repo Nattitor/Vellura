@@ -24,6 +24,7 @@ import { useLanguage } from "@/components/providers/language-provider";
 import { dictionaries, LanguageType, languageLabels } from "@/utils/i18n/dictionaries";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { updateProfile, updateOnboardingCompleted } from "@/app/actions/profile";
+import { MAX_PROFILE_DRAFT_LENGTH } from "@/utils/profile-draft";
 import { toast } from "sonner";
 
 interface OnboardingWizardProps {
@@ -53,10 +54,14 @@ export function OnboardingWizard({
   const [step, setStep] = useState<1 | 2>(1);
   const [isPending, startTransition] = useTransition();
 
-  const [uiLang, setUiLang] = useState<LanguageType>(language);
-  const [outLang, setOutLang] = useState<string>(() =>
-    normalizeOutputLanguage(outputLanguage || initialOutputLang, "Spanish")
+  const resolvedInitialOut = normalizeOutputLanguage(
+    outputLanguage || initialOutputLang,
+    "Spanish"
   );
+  const initialUiRef = useRef<LanguageType>(language);
+  const initialOutRef = useRef<string>(resolvedInitialOut);
+  const [uiLang, setUiLang] = useState<LanguageType>(language);
+  const [outLang, setOutLang] = useState<string>(resolvedInitialOut);
   const [resumeText, setResumeText] = useState(initialResume);
   const [autoTranslate, setAutoTranslate] = useState(false);
   const [isParsingCV, setIsParsingCV] = useState(false);
@@ -70,6 +75,8 @@ export function OnboardingWizard({
   useEffect(() => {
     const checkAutoOpen = () => {
       try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("recovery") === "1") return;
         const localCompleted = localStorage.getItem(`vellura_onboarding_${userEmail}`);
         if (!localCompleted && !hasCompletedOnboarding && (!initialResume || initialResume.trim() === "")) {
           setIsOpen(true);
@@ -108,11 +115,21 @@ export function OnboardingWizard({
   const handleCVUpload = async (file: File) => {
     if (!file) return;
 
+    const allowedExtensions = [".pdf", ".docx", ".txt", ".md"];
+    const hasValidExtension = allowedExtensions.some((ext) =>
+      file.name.toLowerCase().endsWith(ext)
+    );
+    if (!hasValidExtension) {
+      toast.error(dict.settings.cvError);
+      return;
+    }
+
     setIsParsingCV(true);
     const formData = new FormData();
     formData.append("file", file);
     formData.append("autoTranslate", autoTranslate ? "true" : "false");
     formData.append("targetLanguage", outLang || "Spanish");
+    formData.append("uiLanguage", uiLang);
 
     try {
       const response = await fetch("/api/parse-resume", {
@@ -125,8 +142,12 @@ export function OnboardingWizard({
         throw new Error(errText || dict.settings.cvError);
       }
 
-      const data = await response.json();
-      if (data.resumeText) {
+      const data = (await response.json()) as { resumeText?: string; warning?: string };
+      if (
+        typeof data.resumeText === "string" &&
+        data.resumeText.trim() &&
+        data.resumeText.length <= MAX_PROFILE_DRAFT_LENGTH
+      ) {
         setResumeText(data.resumeText);
         // Save immediately so closing the dialog never discards parsed work.
         const saveRes = await updateProfile({
@@ -135,11 +156,18 @@ export function OnboardingWizard({
           resume_text: data.resumeText,
         });
         if (!saveRes?.error) {
+          initialUiRef.current = uiLang;
+          initialOutRef.current = outLang;
           toast.success(dict.settings.cvUploaded);
           router.refresh();
         } else {
           toast.info(dict.settings.cvParsedUnsaved);
         }
+        if (data.warning) {
+          toast.warning(data.warning);
+        }
+      } else {
+        throw new Error(dict.settings.cvError);
       }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : dict.settings.cvError);
@@ -161,6 +189,8 @@ export function OnboardingWizard({
           throw new Error(profileRes.error);
         }
 
+        initialUiRef.current = uiLang;
+        initialOutRef.current = outLang;
         try {
           localStorage.setItem(`vellura_onboarding_${userEmail}`, "true");
         } catch {}
@@ -178,14 +208,29 @@ export function OnboardingWizard({
     if (!nextOpen) {
       // Persist any entered resume text or language choices on early dismiss
       // rather than silently discarding user work.
-      if (resumeText.trim() && resumeText.trim() !== initialResume.trim()) {
+      const resumeChanged =
+        Boolean(resumeText.trim()) && resumeText.trim() !== initialResume.trim();
+      const languageChanged =
+        uiLang !== initialUiRef.current || outLang !== initialOutRef.current;
+
+      if (resumeChanged || languageChanged) {
         updateProfile({
           ui_language: uiLang,
           output_language: outLang,
-          resume_text: resumeText,
+          ...(resumeChanged ? { resume_text: resumeText } : {}),
         })
-          .then(() => router.refresh())
-          .catch(() => {});
+          .then((res) => {
+            if (res?.error) {
+              toast.error(dict.settings.prefSaveError);
+            } else {
+              initialUiRef.current = uiLang;
+              initialOutRef.current = outLang;
+              router.refresh();
+            }
+          })
+          .catch(() => {
+            toast.error(dict.settings.prefSaveError);
+          });
       }
       try {
         localStorage.setItem(`vellura_onboarding_${userEmail}`, "true");
@@ -343,6 +388,7 @@ export function OnboardingWizard({
                   id="onb-resume"
                   value={resumeText}
                   onChange={(e) => setResumeText(e.target.value)}
+                  maxLength={MAX_PROFILE_DRAFT_LENGTH}
                   placeholder={dict.settings.masterResumePlaceholder}
                   className="min-h-[200px] text-sm font-sans leading-relaxed"
                 />

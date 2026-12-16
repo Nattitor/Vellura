@@ -14,37 +14,42 @@ export function LandingPage({ isSignedIn }: { isSignedIn: boolean }) {
     <div className="min-h-screen flex flex-col bg-background text-foreground">
       {/* Masthead */}
       <header className="border-b border-border bg-card/85">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <Link href="/" className="flex min-h-11 items-center gap-2.5 text-foreground">
-            <VelluraLogo aria-hidden="true" className="h-7 w-7 text-primary" />
-            <span className="font-serif text-xl font-semibold tracking-tight">Vellura</span>
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-4 sm:px-6">
+          <Link
+            href="/"
+            className="flex min-h-11 items-center gap-2 sm:gap-2.5 text-foreground shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <VelluraLogo aria-hidden="true" className="h-7 w-7 text-primary shrink-0" />
+            <span className="font-serif text-xl font-semibold tracking-tight leading-none">
+              Vellura
+            </span>
           </Link>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <LanguageQuickSelect />
             <ThemeToggle />
             {isSignedIn ? (
               <Link
                 href="/dashboard"
-                className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs sm:text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-primary px-3.5 sm:px-4 text-xs sm:text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <span>{t.landing.openWorkspace}</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </Link>
             ) : (
               <>
                 <Link
                   href="/login"
-                  className="hidden sm:inline-flex min-h-9 items-center rounded-lg px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  className="hidden sm:inline-flex min-h-9 items-center whitespace-nowrap shrink-0 rounded-lg px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
                   {t.landing.signIn}
                 </Link>
                 <Link
                   href="/login?mode=signup"
-                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs sm:text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-primary px-3.5 sm:px-4 text-xs sm:text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
                   <span>{t.landing.startWriting}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </Link>
               </>
             )}

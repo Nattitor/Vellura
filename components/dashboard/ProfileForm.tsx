@@ -22,6 +22,14 @@ import { useAvatar } from "@/components/providers/avatar-provider";
 import { languageLabels } from "@/utils/i18n/dictionaries";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { toast } from "sonner";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { MAX_PROFILE_DRAFT_LENGTH, readProfileDraft, writeProfileDraft } from "@/utils/profile-draft";
 import { getProfileDraftCopy } from "@/utils/i18n/profile-draft-copy";
 
@@ -66,6 +74,7 @@ function ScopedProfileForm({
   const [draftAvailable, setDraftAvailable] = useState(true);
   const [restored, setRestored] = useState(false);
   const [previousInitialResume, setPreviousInitialResume] = useState(initialResume);
+  const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
   const mountedRef = useRef(false);
   const operationRef = useRef(false);
   const parseAbortRef = useRef<AbortController | null>(null);
@@ -139,20 +148,9 @@ function ScopedProfileForm({
     }
   };
 
-  const handleCVUpload = async (file: File) => {
+  const executeCVUpload = async (file: File) => {
     if (!file || !draftReady || operationRef.current) return;
 
-    const allowedExtensions = [".pdf", ".docx", ".txt", ".md"];
-    const hasValidExtension = allowedExtensions.some((ext) =>
-      file.name.toLowerCase().endsWith(ext)
-    );
-
-    if (!hasValidExtension) {
-      toast.error(t.settings.cvError);
-      return;
-    }
-
-    if (resume.trim() && !window.confirm(copy.replace)) return;
     operationRef.current = true;
     const controller = new AbortController();
     parseAbortRef.current = controller;
@@ -161,6 +159,7 @@ function ScopedProfileForm({
     formData.append("file", file);
     formData.append("autoTranslate", autoTranslate ? "true" : "false");
     formData.append("targetLanguage", targetOutputLang);
+    formData.append("uiLanguage", language);
 
     try {
       const response = await fetch("/api/parse-resume", {
@@ -188,6 +187,27 @@ function ScopedProfileForm({
       operationRef.current = false;
       if (mountedRef.current) setIsParsing(false);
     }
+  };
+
+  const handleCVUpload = async (file: File) => {
+    if (!file || !draftReady || operationRef.current) return;
+
+    const allowedExtensions = [".pdf", ".docx", ".txt", ".md"];
+    const hasValidExtension = allowedExtensions.some((ext) =>
+      file.name.toLowerCase().endsWith(ext)
+    );
+
+    if (!hasValidExtension) {
+      toast.error(t.settings.cvError);
+      return;
+    }
+
+    if (resume.trim()) {
+      setPendingUploadFile(file);
+      return;
+    }
+
+    await executeCVUpload(file);
   };
 
   const handleCVFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -233,8 +253,152 @@ function ScopedProfileForm({
 
   return (
     <div className="w-full flex flex-col gap-8">
-      {/* Profile Photo */}
-      <div className="order-2 sm:order-1 w-full border-t border-border pt-8 sm:border-t-0 sm:pt-0 sm:pb-8 sm:border-b sm:border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+      {/* Stored Resume (primary task — first in DOM & visual order) */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file) void handleCVUpload(file);
+        }}
+        className={`w-full flex flex-col space-y-5 relative overflow-hidden transition-colors ${
+          isDragging ? "ring-2 ring-primary bg-accent/30 rounded-lg" : ""
+        }`}
+      >
+        <input
+          type="file"
+          ref={cvFileInputRef}
+          onChange={handleCVFileChange}
+          accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+          className="hidden"
+        />
+
+        {isDragging && (
+          <div className="absolute inset-0 bg-card/95 z-30 flex flex-col items-center justify-center gap-3 border-2 border-dashed border-primary rounded-lg">
+            <UploadCloud className="w-8 h-8 text-primary" aria-hidden="true" />
+            <p className="text-sm font-semibold text-foreground">{t.settings.dragDropText}</p>
+          </div>
+        )}
+
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className="font-serif text-2xl font-normal tracking-[-0.015em] text-foreground text-balance">
+                {t.settings.masterResume}
+              </h2>
+              {hasUnsavedChanges && (
+                <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                  · {t.settings.unsavedChanges}
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground max-w-xl text-pretty">
+              {t.settings.masterResumeDesc}
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
+            <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground border border-border bg-card px-3 min-h-11 rounded-lg">
+              <input
+                type="checkbox"
+                checked={autoTranslate}
+                onChange={(e) => setAutoTranslate(e.target.checked)}
+                className="w-4 h-4 rounded border-input accent-[var(--primary)] cursor-pointer"
+              />
+              <span>
+                {t.settings.autoTranslateLabel}{" "}
+                <strong className="text-foreground font-semibold">{localizedTargetLangName}</strong>
+              </span>
+            </label>
+
+            <Button
+              type="button"
+              onClick={() => cvFileInputRef.current?.click()}
+              disabled={!draftReady || isParsing || isPending}
+              className="text-xs px-4 min-h-11 font-medium flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
+            >
+              {isParsing ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <FileUp className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>{isParsing ? t.settings.parsingCV : t.settings.uploadCV}</span>
+            </Button>
+          </div>
+        </div>
+
+        {isParsing && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full bg-secondary/60 border border-border rounded-lg p-5 flex items-center justify-center gap-3 text-sm font-medium text-foreground"
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
+            <span>{t.settings.parsingCV}</span>
+          </div>
+        )}
+
+        <div className="flex flex-col space-y-4">
+          <p id="resume-draft-status" role="status" className="text-sm text-muted-foreground text-pretty">
+            {!draftReady ? copy.loading : !draftAvailable ? copy.unavailable : hasUnsavedChanges ? (restored ? copy.restored : copy.local) : draftScope === "local-preview" ? copy.preview : null}
+          </p>
+          <Label htmlFor="master-resume" className="sr-only">
+            {t.settings.masterResume}
+          </Label>
+          <Textarea
+            id="master-resume"
+            value={resume}
+            onChange={(e) => changeResume(e.target.value)}
+            maxLength={MAX_PROFILE_DRAFT_LENGTH}
+            aria-describedby="resume-draft-status"
+            placeholder={t.settings.masterResumePlaceholder}
+            className="min-h-[220px] sm:min-h-[340px] resize-y bg-card font-sans text-base sm:text-sm leading-relaxed"
+            disabled={!draftReady || isPending || isParsing}
+          />
+
+          {status === "error" && (
+            <p role="alert" className="text-sm text-destructive-text">
+              {errorMessage}
+            </p>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <ShieldCheck className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+              <span className="text-pretty">{t.workspace.privacyBadge}</span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              {hasUnsavedChanges && (
+                <Button type="button" variant="outline" disabled={isPending || isParsing} className="min-h-11 cursor-pointer" onClick={() => changeResume(savedResume)}>
+                  {copy.discard}
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={handleSave}
+                disabled={!draftReady || isPending || isParsing || !hasUnsavedChanges || draftScope === "local-preview"}
+                className="min-h-11 px-5 text-sm font-medium w-full sm:w-auto cursor-pointer"
+              >
+                {isPending ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : status === "success" ? (
+                  <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                ) : null}
+                <span>{status === "success" ? t.settings.saved : t.settings.saveContext}</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Profile Photo (secondary — cleanly below CV in both DOM & visual flow) */}
+      <div className="w-full border-t border-border pt-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4">
           <input
             type="file"
@@ -290,149 +454,49 @@ function ScopedProfileForm({
         </div>
       </div>
 
-      {/* Stored Resume */}
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragging(true);
+      <Dialog
+        open={Boolean(pendingUploadFile)}
+        onOpenChange={(open) => {
+          if (!open) setPendingUploadFile(null);
         }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragging(false);
-          const file = e.dataTransfer.files?.[0];
-          if (file) void handleCVUpload(file);
-        }}
-        className={`order-1 sm:order-2 w-full flex flex-col space-y-5 relative overflow-hidden transition-colors ${
-          isDragging ? "ring-2 ring-primary bg-accent/30 rounded-lg" : ""
-        }`}
       >
-        <input
-          type="file"
-          ref={cvFileInputRef}
-          onChange={handleCVFileChange}
-          accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-          className="hidden"
-        />
-
-        {isDragging && (
-          <div className="absolute inset-0 bg-card/95 z-30 flex flex-col items-center justify-center gap-3 border-2 border-dashed border-primary rounded-lg">
-            <UploadCloud className="w-8 h-8 text-primary" aria-hidden="true" />
-            <p className="text-sm font-semibold text-foreground">{t.settings.dragDropText}</p>
-          </div>
-        )}
-
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-serif text-2xl font-normal tracking-[-0.015em] text-foreground text-balance">
-                {t.settings.masterResume}
-              </h2>
-              {hasUnsavedChanges && (
-                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-700/25 text-amber-800 dark:text-amber-300">
-                  {t.settings.unsavedChanges}
-                </span>
-              )}
+        <DialogContent className="bg-card border border-border text-card-foreground w-[calc(100vw-2rem)] sm:max-w-md p-6 rounded-xl">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="font-serif text-xl font-normal text-foreground">
+              {copy.replaceTitle}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground leading-relaxed text-pretty">
+              {copy.replace}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingUploadFile && (
+            <div className="p-3 bg-secondary/60 rounded-lg border border-border text-xs text-foreground truncate font-medium">
+              {pendingUploadFile.name}
             </div>
-            <p className="text-sm text-muted-foreground max-w-xl text-pretty">
-              {t.settings.masterResumeDesc}
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
-            <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground border border-border bg-card px-3 min-h-11 rounded-lg">
-              <input
-                type="checkbox"
-                checked={autoTranslate}
-                onChange={(e) => setAutoTranslate(e.target.checked)}
-                className="w-4 h-4 rounded border-input accent-[var(--primary)] cursor-pointer"
-              />
-              <span>
-                {t.settings.autoTranslateLabel}{" "}
-                <strong className="text-foreground font-semibold">{localizedTargetLangName}</strong>
-              </span>
-            </label>
-
-            <Button
-              type="button"
-              onClick={() => cvFileInputRef.current?.click()}
-               disabled={!draftReady || isParsing || isPending}
-              className="text-xs px-4 min-h-11 font-medium flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
-            >
-              {isParsing ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <FileUp className="w-4 h-4" aria-hidden="true" />
-              )}
-              <span>{isParsing ? t.settings.parsingCV : t.settings.uploadCV}</span>
-            </Button>
-          </div>
-        </div>
-
-        {isParsing && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="w-full bg-secondary/60 border border-border rounded-lg p-5 flex items-center justify-center gap-3 text-sm font-medium text-foreground"
-          >
-            <Loader2 className="w-4 h-4 animate-spin text-primary" aria-hidden="true" />
-            <span>{t.settings.parsingCV}</span>
-          </div>
-        )}
-
-        <div className="flex flex-col space-y-4">
-          <p id="resume-draft-status" role="status" className="text-sm text-muted-foreground text-pretty">
-            {!draftReady ? copy.loading : !draftAvailable ? copy.unavailable : hasUnsavedChanges ? (restored ? copy.restored : copy.local) : draftScope === "local-preview" ? copy.preview : null}
-          </p>
-          <Label htmlFor="master-resume" className="sr-only">
-            {t.settings.masterResume}
-          </Label>
-          <Textarea
-            id="master-resume"
-            value={resume}
-            onChange={(e) => changeResume(e.target.value)}
-            maxLength={MAX_PROFILE_DRAFT_LENGTH}
-            aria-describedby="resume-draft-status"
-            placeholder={t.settings.masterResumePlaceholder}
-            className="min-h-[220px] sm:min-h-[340px] resize-y bg-card font-sans text-base sm:text-sm leading-relaxed"
-            disabled={!draftReady || isPending || isParsing}
-          />
-
-          {status === "error" && (
-            <p role="alert" className="text-sm text-destructive-text">
-              {errorMessage}
-            </p>
           )}
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <ShieldCheck className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-              <span className="text-pretty">{t.workspace.privacyBadge}</span>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-            {hasUnsavedChanges && (
-              <Button type="button" variant="outline" disabled={isPending || isParsing} className="min-h-11" onClick={() => changeResume(savedResume)}>
-                {copy.discard}
-              </Button>
-            )}
+          <DialogFooter className="flex flex-row gap-2 pt-2 sm:justify-end bg-transparent border-0 p-0 m-0">
             <Button
               type="button"
-              onClick={handleSave}
-              disabled={!draftReady || isPending || isParsing || !hasUnsavedChanges || draftScope === "local-preview"}
-              className="min-h-11 px-5 text-sm font-medium w-full sm:w-auto cursor-pointer"
+              variant="outline"
+              onClick={() => setPendingUploadFile(null)}
+              className="flex-1 min-h-11 text-xs cursor-pointer"
             >
-              {isPending ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : status === "success" ? (
-                <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
-              ) : null}
-              <span>{status === "success" ? t.settings.saved : t.settings.saveContext}</span>
+              {copy.replaceCancel}
             </Button>
-            </div>
-          </div>
-        </div>
-      </div>
+            <Button
+              type="button"
+              onClick={() => {
+                const file = pendingUploadFile;
+                setPendingUploadFile(null);
+                if (file) void executeCVUpload(file);
+              }}
+              className="flex-1 min-h-11 text-xs font-semibold cursor-pointer"
+            >
+              {copy.replaceConfirm}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

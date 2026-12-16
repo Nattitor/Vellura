@@ -29,6 +29,9 @@ export function normalizePdfText(raw: string): string {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
+    .replace(/\u20AC/g, "EUR ")
+    .replace(/\u0153/g, "oe")
+    .replace(/\u0152/g, "OE")
     .replace(/\s*\u2014\s*/g, " -- ")
     .replace(/[\u2013\u2212]/g, "-")
     .replace(/[\u201C\u201D\u00AB\u00BB]/g, '"')
@@ -38,6 +41,7 @@ export function normalizePdfText(raw: string): string {
     .replace(/\u00A0/g, " ")
     .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/[^\x09\x0A\x20-\x7E\xA1-\xFF]/g, "")
+    .replace(/EUR {2,}/g, "EUR ")
     .trim();
 }
 
@@ -82,10 +86,23 @@ export function parseMarkdownBlocks(raw: string): PdfBlock[] {
 
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
-    blocks.push({
-      type: "paragraph",
-      spans: parseInlineSpans(paragraphLines.join(" ")),
-    });
+    // Preserve intentional short line breaks (e.g. "Atentamente,\nAna Pérez")
+    // while joining soft-wrapped prose lines cleanly.
+    const isShortSignatureBlock =
+      paragraphLines.length > 1 && paragraphLines.every((entry) => entry.length <= 52);
+    if (isShortSignatureBlock) {
+      for (const entry of paragraphLines) {
+        blocks.push({
+          type: "paragraph",
+          spans: parseInlineSpans(entry),
+        });
+      }
+    } else {
+      blocks.push({
+        type: "paragraph",
+        spans: parseInlineSpans(paragraphLines.join(" ")),
+      });
+    }
     paragraphLines = [];
   };
 
@@ -112,6 +129,16 @@ export function parseMarkdownBlocks(raw: string): PdfBlock[] {
       blocks.push({
         type: "bullet",
         spans: parseInlineSpans(bulletMatch[1].trim()),
+      });
+      continue;
+    }
+
+    const numberedMatch = line.match(/^(\d+[.)]\s+.+)$/);
+    if (numberedMatch) {
+      flushParagraph();
+      blocks.push({
+        type: "paragraph",
+        spans: parseInlineSpans(numberedMatch[1].trim()),
       });
       continue;
     }
@@ -187,19 +214,50 @@ export async function exportDocumentToPDF({
 
     const isBullet = block.type === "bullet";
     const indent = isBullet ? 5 : 0;
-    const isSingleBoldLine = block.spans.length === 1 && block.spans[0].bold;
-    doc.setFont("times", isSingleBoldLine ? "bold" : "normal");
+    const availableWidth = maxLineWidth - indent;
+    const lineHeight = 5.6;
     doc.setFontSize(11);
 
-    const wrapped = doc.splitTextToSize(plainLine, maxLineWidth - indent) as string[];
-    const lineHeight = 5.6;
+    // Tokenize spans into words so mixed inline bold renders faithfully across wrapped lines.
+    const tokens: Array<{ text: string; bold: boolean }> = [];
+    for (const span of block.spans) {
+      const parts = span.text.split(/(\s+)/).filter((part) => part.length > 0);
+      for (const part of parts) {
+        tokens.push({ text: part, bold: span.bold });
+      }
+    }
 
-    for (let i = 0; i < wrapped.length; i++) {
+    const lines: Array<Array<{ text: string; bold: boolean }>> = [];
+    let currentLine: Array<{ text: string; bold: boolean }> = [];
+    let currentWidth = 0;
+
+    for (const token of tokens) {
+      if (currentLine.length === 0 && /^\s+$/.test(token.text)) continue;
+      doc.setFont("times", token.bold ? "bold" : "normal");
+      const tokenWidth = doc.getTextWidth(token.text);
+      if (currentLine.length > 0 && currentWidth + tokenWidth > availableWidth) {
+        lines.push(currentLine);
+        currentLine = /^\s+$/.test(token.text) ? [] : [token];
+        currentWidth = currentLine.length ? tokenWidth : 0;
+      } else {
+        currentLine.push(token);
+        currentWidth += tokenWidth;
+      }
+    }
+    if (currentLine.length > 0) lines.push(currentLine);
+
+    for (let i = 0; i < lines.length; i++) {
       ensureSpace(lineHeight);
       if (isBullet && i === 0) {
+        doc.setFont("times", "normal");
         doc.text("-", margin + 1.2, y);
       }
-      doc.text(wrapped[i], margin + indent, y);
+      let x = margin + indent;
+      for (const token of lines[i]) {
+        doc.setFont("times", token.bold ? "bold" : "normal");
+        doc.text(token.text, x, y);
+        x += doc.getTextWidth(token.text);
+      }
       y += lineHeight;
     }
 

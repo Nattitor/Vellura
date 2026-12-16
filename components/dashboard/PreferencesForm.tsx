@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -49,17 +49,34 @@ export function PreferencesForm({
     () => false
   );
 
-  const [uiLanguage, setUiLanguage] = useState<LanguageType>(
-    (initialUiLanguage as LanguageType) || language
+  const resolvedInitialUi = (initialUiLanguage as LanguageType) || language;
+  const resolvedInitialOutput = normalizeOutputLanguage(
+    contextOutputLang || initialOutputLanguage,
+    "Spanish"
   );
-  const [outputLanguage, setOutputLanguage] = useState(() =>
-    normalizeOutputLanguage(contextOutputLang || initialOutputLanguage, "Spanish")
-  );
+
+  const [uiLanguage, setUiLanguage] = useState<LanguageType>(resolvedInitialUi);
+  const [outputLanguage, setOutputLanguage] = useState(resolvedInitialOutput);
+  const [savedUiLanguage, setSavedUiLanguage] = useState<LanguageType>(resolvedInitialUi);
+  const [savedOutputLanguage, setSavedOutputLanguage] = useState(resolvedInitialOutput);
   const [outputLanguageTouched, setOutputLanguageTouched] = useState(
     contextOutputLang !== undefined &&
       normalizeOutputLanguage(contextOutputLang, "Spanish") !== (initialUiLanguage as string)
   );
   const [isPending, setIsPending] = useState(false);
+
+  const hasUnsavedChanges =
+    uiLanguage !== savedUiLanguage || outputLanguage !== savedOutputLanguage;
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasUnsavedChanges]);
 
   const handleUiLanguageChange = (val: string | null) => {
     if (!val) return;
@@ -86,6 +103,8 @@ export function PreferencesForm({
       if (error) {
         toast.error(t.settings.prefSaveError);
       } else {
+        setSavedUiLanguage(uiLanguage);
+        setSavedOutputLanguage(outputLanguage);
         setLanguage(uiLanguage);
         setContextOutputLang(outputLanguage);
         toast.success(t.settings.saved);
@@ -102,9 +121,16 @@ export function PreferencesForm({
   return (
     <div className="w-full flex flex-col space-y-6">
       <div className="space-y-1">
-        <h2 className="font-serif text-xl font-normal tracking-[-0.01em] text-foreground leading-tight">
-          {t.settings.appPref}
-        </h2>
+        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+          <h2 className="font-serif text-xl font-normal tracking-[-0.01em] text-foreground leading-tight">
+            {t.settings.appPref}
+          </h2>
+          {hasUnsavedChanges && (
+            <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
+              · {t.settings.unsavedChanges}
+            </span>
+          )}
+        </div>
         <p className="text-xs text-muted-foreground text-pretty">
           {t.settings.appPrefDesc}
         </p>
@@ -193,7 +219,7 @@ export function PreferencesForm({
       <Button
         type="button"
         onClick={handleSave}
-        disabled={isPending}
+        disabled={isPending || !hasUnsavedChanges}
         className="w-full text-sm font-medium min-h-11 cursor-pointer"
       >
         {isPending ? t.settings.saving : t.settings.savePref}

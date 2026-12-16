@@ -110,3 +110,22 @@ test("document identity switches ignore an older in-flight completion", async ()
   assert.equal(queue.getSnapshot().currentRevision, 7);
   assert.equal(saved.length, 0);
 });
+
+test("flushOnUnmount flushes pending dirty edits before suspending the queue", async () => {
+  const calls = [];
+  const queue = new DocumentAutosaveQueue(async (input) => {
+    calls.push(input);
+    return success(input);
+  }, identity, "draft", 10_000);
+  queue.update(identity, "edited before nav", true);
+  assert.equal(calls.length, 0);
+  queue.flushOnUnmount();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].content, "edited before nav");
+  assert.equal(calls[0].expectedRevision, 1);
+  queue.update(identity, "after unmount", true);
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+});

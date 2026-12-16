@@ -22,8 +22,10 @@ export function useDocumentAutosave({ document, content, enabled, onSaved }: Use
   }, [queue, onSaved]);
   useEffect(() => {
     queue.update(document, content, enabled);
-    return queue.suspend;
   }, [queue, document, content, enabled]);
+  useEffect(() => () => {
+    void queue.flushOnUnmount();
+  }, [queue]);
   useEffect(() => {
     // A browser may cancel network activity on exit. Warn, never promise an unmount save.
     const warn = (event: BeforeUnloadEvent) => {
@@ -34,5 +36,5 @@ export function useDocumentAutosave({ document, content, enabled, onSaved }: Use
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [queue]);
-  return { ...snapshot, flush: queue.flush, retry: queue.retry };
+  return { ...snapshot, flush: queue.flush, retry: queue.retry, getSnapshot: queue.getSnapshot };
 }

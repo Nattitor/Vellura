@@ -91,7 +91,7 @@ export async function requestPasswordReset(formData: FormData) {
   const origin = getCanonicalOrigin(headerList);
 
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${origin}/auth/callback?next=/dashboard/settings`,
+    redirectTo: `${origin}/auth/callback?next=${encodeURIComponent("/dashboard/settings?tab=security&recovery=1")}`,
   });
 
   if (error) {
