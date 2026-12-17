@@ -8,6 +8,11 @@ import { LanguageType } from "@/utils/i18n/dictionaries";
 import { normalizeOutputLanguage } from "@/utils/i18n/normalize-language";
 import { toAuthErrorCode } from "@/utils/i18n/auth-errors";
 import { getCanonicalOrigin } from "@/utils/safe-redirect";
+import {
+  executeConfirmRegistration,
+  type ConfirmRegistrationInput,
+  type ConfirmRegistrationResult,
+} from "@/utils/auth-confirmation";
 
 export async function login(formData: FormData) {
   const supabase = await createClient();
@@ -206,6 +211,51 @@ export async function deleteOwnAccount(): Promise<
   }
   revalidatePath("/", "layout");
   return { success: true, accountDeleted: true };
+}
+
+export async function confirmEmailRegistration(
+  input: ConfirmRegistrationInput,
+): Promise<ConfirmRegistrationResult> {
+  const supabase = await createClient();
+
+  const result = await executeConfirmRegistration(
+    {
+      getCurrentUser: async () => {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        return user ? { id: user.id, email: user.email ?? null } : null;
+      },
+      signOutLocal: async () => {
+        const { error } = await supabase.auth.signOut({ scope: "local" });
+        return { error: error ? error.message : null };
+      },
+      verifyOtp: async ({ tokenHash, type }) => {
+        const { data, error } = await supabase.auth.verifyOtp({
+          token_hash: tokenHash,
+          type,
+        });
+        return {
+          email: data?.user?.email ?? null,
+          error: error ? error.message : null,
+        };
+      },
+      exchangeCodeForSession: async (code) => {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+        return {
+          email: data?.user?.email ?? null,
+          error: error ? error.message : null,
+        };
+      },
+    },
+    input,
+  );
+
+  if (result.status === "confirmed") {
+    revalidatePath("/", "layout");
+  }
+
+  return result;
 }
 
 export async function logout() {

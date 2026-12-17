@@ -9,6 +9,15 @@ export async function GET(request: Request) {
   const next = sanitizeNextPath(searchParams.get("next"), "/dashboard");
   const origin = getCanonicalOrigin(request.headers);
 
+  // Route email-confirmation callbacks through /auth/confirm so an existing
+  // active session is never silently overwritten and the user always sees the
+  // confirmation success window before returning to sign in.
+  if (code && next.startsWith("/login?verified=true")) {
+    return NextResponse.redirect(
+      `${origin}/auth/confirm?code=${encodeURIComponent(code)}`,
+    );
+  }
+
   if (code) {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.exchangeCodeForSession(code);

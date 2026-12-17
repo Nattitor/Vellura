@@ -287,6 +287,23 @@ export const dictionaries = {
       authInvalidEmail: "Enter a valid email address.",
       authNotSignedIn: "Sign in to complete this action.",
       authGenericError: "Could not authenticate. Please try again.",
+      confirmTitle: "Confirming your account",
+      confirmSubtitle: "Please wait a moment while we verify your email address.",
+      confirmSuccessTitle: "Registration confirmed",
+      confirmSuccessDesc:
+        "Your account is active. Return to sign in and enter your email and password.",
+      confirmRedirectCountdown: "Returning to sign in in {seconds}s…",
+      confirmGoToLogin: "Go to sign in",
+      confirmActiveSessionTitle: "Close your current session first",
+      confirmActiveSessionDesc:
+        "There is already an active session in this browser. To confirm this new account, you must sign out first.",
+      confirmActiveSessionAccount: "Active session",
+      confirmSignOutAndConfirm: "Sign out and confirm account",
+      confirmSigningOut: "Signing out and confirming...",
+      confirmKeepCurrentSession: "Keep current session",
+      confirmInvalidTitle: "Confirmation link unavailable",
+      confirmInvalidDesc:
+        "This confirmation link has expired or was already used. Sign in if your account is already active, or sign up again.",
     },
     settings: {
       title: "Settings",
@@ -701,6 +718,23 @@ export const dictionaries = {
       authInvalidEmail: "Ingresa un correo electrónico válido.",
       authNotSignedIn: "Debes iniciar sesión para hacer esto.",
       authGenericError: "No se pudo autenticar. Inténtalo de nuevo.",
+      confirmTitle: "Confirmando tu cuenta",
+      confirmSubtitle: "Espera un momento mientras verificamos tu correo electrónico.",
+      confirmSuccessTitle: "Registro confirmado con éxito",
+      confirmSuccessDesc:
+        "Tu cuenta ya está activa. Te regresamos a iniciar sesión para que ingreses tu correo y contraseña.",
+      confirmRedirectCountdown: "Volviendo a iniciar sesión en {seconds} s…",
+      confirmGoToLogin: "Ir a iniciar sesión",
+      confirmActiveSessionTitle: "Cierra la sesión actual para confirmar",
+      confirmActiveSessionDesc:
+        "Ya hay una sesión abierta en este navegador. No se confirmará la cuenta nueva hasta que cierres la sesión actual.",
+      confirmActiveSessionAccount: "Sesión activa",
+      confirmSignOutAndConfirm: "Cerrar sesión y confirmar cuenta",
+      confirmSigningOut: "Cerrando sesión y confirmando...",
+      confirmKeepCurrentSession: "Mantener sesión actual",
+      confirmInvalidTitle: "Enlace de confirmación no válido",
+      confirmInvalidDesc:
+        "Este enlace ya venció o ya fue usado. Inicia sesión si tu cuenta ya está activa o vuelve a crearla.",
     },
     settings: {
       title: "Ajustes",
@@ -1115,6 +1149,23 @@ export const dictionaries = {
       authInvalidEmail: "Saisissez une adresse e-mail valide.",
       authNotSignedIn: "Connectez-vous pour effectuer cette action.",
       authGenericError: "Authentification impossible. Veuillez réessayer.",
+      confirmTitle: "Confirmation du compte",
+      confirmSubtitle: "Veuillez patienter pendant la vérification de votre e-mail.",
+      confirmSuccessTitle: "Inscription confirmée",
+      confirmSuccessDesc:
+        "Votre compte est actif. Retournez à la connexion pour saisir votre e-mail et votre mot de passe.",
+      confirmRedirectCountdown: "Retour à la connexion dans {seconds} s…",
+      confirmGoToLogin: "Aller à la connexion",
+      confirmActiveSessionTitle: "Fermez d’abord la session active",
+      confirmActiveSessionDesc:
+        "Une session est déjà ouverte dans ce navigateur. Déconnectez-vous d’abord pour confirmer ce nouveau compte.",
+      confirmActiveSessionAccount: "Session active",
+      confirmSignOutAndConfirm: "Se déconnecter et confirmer",
+      confirmSigningOut: "Déconnexion et confirmation...",
+      confirmKeepCurrentSession: "Conserver la session actuelle",
+      confirmInvalidTitle: "Lien de confirmation indisponible",
+      confirmInvalidDesc:
+        "Ce lien a expiré ou a déjà été utilisé. Connectez-vous si votre compte est déjà actif ou inscrivez-vous à nouveau.",
     },
     settings: {
       title: "Paramètres",
@@ -1529,6 +1580,23 @@ export const dictionaries = {
       authInvalidEmail: "Informe um endereço de e-mail válido.",
       authNotSignedIn: "Entre para realizar esta ação.",
       authGenericError: "Não foi possível autenticar. Tente novamente.",
+      confirmTitle: "Confirmando sua conta",
+      confirmSubtitle: "Aguarde um instante enquanto verificamos seu e-mail.",
+      confirmSuccessTitle: "Cadastro confirmado com sucesso",
+      confirmSuccessDesc:
+        "Sua conta já está ativa. Volte para o login para inserir seu e-mail e senha.",
+      confirmRedirectCountdown: "Voltando para o login em {seconds} s…",
+      confirmGoToLogin: "Ir para o login",
+      confirmActiveSessionTitle: "Encerre a sessão atual para confirmar",
+      confirmActiveSessionDesc:
+        "Já existe uma sessão ativa neste navegador. Para confirmar esta nova conta, você precisa sair primeiro.",
+      confirmActiveSessionAccount: "Sessão ativa",
+      confirmSignOutAndConfirm: "Sair e confirmar conta",
+      confirmSigningOut: "Saindo e confirmando...",
+      confirmKeepCurrentSession: "Manter sessão atual",
+      confirmInvalidTitle: "Link de confirmação indisponível",
+      confirmInvalidDesc:
+        "Este link expirou ou já foi utilizado. Entre se sua conta já estiver ativa ou cadastre-se novamente.",
     },
     settings: {
       title: "Configurações",
