@@ -31,18 +31,31 @@ export function sanitizeNextPath(next: string | null | undefined, fallback = "/d
   }
 }
 
+function parseTrustedOrigin(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves a trusted canonical origin for auth callbacks and metadata.
  * Never trusts unvalidated Host / X-Forwarded-Host headers in production.
  */
 export function getCanonicalOrigin(headerList?: Pick<Headers, "get"> | null): string {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  const configured =
+    parseTrustedOrigin(process.env.SITE_URL) ??
+    parseTrustedOrigin(process.env.NEXT_PUBLIC_SITE_URL);
   if (configured) {
-    try {
-      return new URL(configured).origin;
-    } catch {
-      // Ignore malformed env var and fall through safely.
-    }
+    return configured;
   }
 
   if (process.env.NODE_ENV === "development" && headerList) {
@@ -52,8 +65,19 @@ export function getCanonicalOrigin(headerList?: Pick<Headers, "get"> | null): st
     }
   }
 
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+  // In Vercel production, VERCEL_URL points to the per-deployment hashed URL
+  // (which is behind Vercel Deployment Protection). Prefer the clean production
+  // domain exposed via VERCEL_PROJECT_PRODUCTION_URL whenever we're not in preview.
+  if (process.env.VERCEL_ENV !== "preview") {
+    const productionOrigin = parseTrustedOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+    if (productionOrigin) {
+      return productionOrigin;
+    }
+  }
+
+  const vercelOrigin = parseTrustedOrigin(process.env.VERCEL_URL);
+  if (vercelOrigin) {
+    return vercelOrigin;
   }
 
   return "http://localhost:3000";
